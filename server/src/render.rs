@@ -626,6 +626,13 @@ fn nginx_site(group: &Group, d: &Domain, cert: bool) -> String {
 			"	root {root};
 	index index.html;
 
+	# the site's own 404.html when it has one, nginx's page otherwise
+	error_page 404 /404.html;
+	location = /404.html {{
+		internal;
+		log_not_found off;
+	}}
+
 	location / {{
 		try_files $uri $uri/ =404;
 	}}
@@ -1327,6 +1334,16 @@ mod tests {
 		assert!(conf.contains("su g-shop g-shop"));
 		assert!(conf.contains("rotate 14"));
 		assert!(conf.contains("copytruncate"));
+	}
+
+	#[test]
+	fn static_site_serves_its_own_404_page() {
+		let g = group(vec![domain(1, "shop.ch", Kind::Static)]);
+		let site = &group_files(&g, &HashSet::new())[1].content;
+
+		assert!(site.contains("error_page 404 /404.html;"));
+		assert!(site.contains("location = /404.html {\n\t\tinternal;"));
+		assert!(site.contains("log_not_found off;"));
 	}
 
 	#[test]

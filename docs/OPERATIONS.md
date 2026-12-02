@@ -135,7 +135,7 @@ A domain's kind (`genco domain add|set --kind`) says what serves it:
 
 | Kind | Serves | Options |
 | --- | --- | --- |
-| `static` | the files in `/srv/genco/<group>/<root>` | `--root` |
+| `static` | the files in `/srv/genco/<group>/<root>`, `404.html` there as the page for missing files | `--root` |
 | `php` | the same with PHP-FPM (`genco-<group>-php<version>.service`) | `--root`, `--php 8.4` |
 | `node`, `rust` | an app on port 20000 + domain id (`genco-<group>-<domain>.service`), nginx serves the public folder | `--root`, `--command`, `--public`, `--zero-downtime` |
 | `proxy` | forwards every request to another web server | `--upstream http://127.0.0.1:8081` |
@@ -152,7 +152,8 @@ had (units, ports, a redirect's target and options) with the next
 port 80 one only until the domain has its certificate; the www name never
 gets it. On a redirect domain that is beside the `location /` with the
 redirect, e.g. a header or a `location = /robots.txt`. ACME challenges
-are a `^~` location, a regex location there can't take them.
+are a `^~` location, a regex location there can't take them. A static
+domain already has `error_page 404` and `location = /404.html`.
 
 Delete commands only ask: the deletion gets a number (`A12`), waits in
 Start → Approvals and every admin gets a mail with their own link; it

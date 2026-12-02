@@ -96,7 +96,8 @@ field in the panel.
   (another app's, e.g. a container's): check `genco tree` and the engine
   (`SHOW DATABASES`, `\l`) first. To move an existing database into
   genco, add one with a new name and import a dump into it.
-- Static and PHP domains serve `/srv/genco/<group>/<root>`. PHP runs in
+- Static and PHP domains serve `/srv/genco/<group>/<root>`; a static
+  one shows the `404.html` there for missing files. PHP runs in
   `genco-<group>-php<version>.service`, logs in `<group dir>/logs`.
 - Node and Rust apps run in `<group dir>/<root>` as
   `genco-<group>-<domain>.service`, with `PORT` (20000 + domain id) and
