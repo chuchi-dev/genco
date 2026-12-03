@@ -17,6 +17,8 @@
 	let done = $state<string | null>(null);
 	let copied = $state(false);
 
+	let copiedTimer: ReturnType<typeof setTimeout> | undefined;
+
 	async function start() {
 		error = null;
 		try {
@@ -27,10 +29,12 @@
 	}
 
 	async function copy() {
+		error = null;
 		try {
 			await copyText(setup!.secret);
 			copied = true;
-			setTimeout(() => (copied = false), 2000);
+			clearTimeout(copiedTimer);
+			copiedTimer = setTimeout(() => (copied = false), 2000);
 		} catch (e: any) {
 			error = e.message;
 		}
