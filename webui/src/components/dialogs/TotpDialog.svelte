@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { post } from '@/lib/api';
+	import { copyText } from '@/lib/clipboard';
 	import { session } from '@/lib/session.svelte';
 	import Button from '../win/Button.svelte';
 	import Dialog from '../win/Dialog.svelte';
@@ -14,11 +15,22 @@
 	let password = $state('');
 	let error = $state<string | null>(null);
 	let done = $state<string | null>(null);
+	let copied = $state(false);
 
 	async function start() {
 		error = null;
 		try {
 			setup = await post('/users/totp/setup');
+		} catch (e: any) {
+			error = e.message;
+		}
+	}
+
+	async function copy() {
+		try {
+			await copyText(setup!.secret);
+			copied = true;
+			setTimeout(() => (copied = false), 2000);
 		} catch (e: any) {
 			error = e.message;
 		}
@@ -65,13 +77,23 @@
 		</Form>
 	{:else if setup}
 		<p>
-			Scan the code with an authenticator app, then type the code it
-			shows.
+			Scan the code with an authenticator app, or copy the secret into it,
+			then type the code it shows.
 		</p>
 		<div class="qr">
 			<img src="data:image/png;base64,{setup.qr}" alt="QR code" />
-			<code class="selectable">{setup.secret}</code>
+			<div class="secret">
+				<input
+					readonly
+					class="selectable"
+					aria-label="Secret"
+					value={setup.secret}
+					onfocus={e => e.currentTarget.select()}
+				/>
+				<Button onclick={copy}>{copied ? 'Copied' : 'Copy'}</Button>
+			</div>
 		</div>
+		{#if error}<p class="error">{error}</p>{/if}
 		<Form onsubmit={enable} oncancel={onclose} ok="Turn On">
 			<label for="t-pw">Password:</label>
 			<!-- svelte-ignore a11y_autofocus -->
@@ -119,8 +141,16 @@
 			background: white;
 		}
 
-		code {
-			font-size: 11px;
+		.secret {
+			display: flex;
+			gap: 6px;
+			width: 100%;
+
+			input {
+				flex: 1;
+				min-width: 0;
+				font-family: $mono;
+			}
 		}
 	}
 </style>
