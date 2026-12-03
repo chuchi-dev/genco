@@ -179,7 +179,12 @@
 				confirmed, it runs.
 			</p>
 		{/if}
-		{#if pending && !canConfirm}
+		{#if pending && proposal && plan?.refused !== false}
+			<p class="hint">
+				There is no plan to approve. Change… asks the planner to try
+				again, with your note.
+			</p>
+		{:else if pending && !canConfirm}
 			<p class="hint">
 				Turn on two-factor login (Start → Two-Factor Login) to confirm
 				here, or use the link in the mail.
