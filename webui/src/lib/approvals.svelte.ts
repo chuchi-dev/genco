@@ -104,11 +104,21 @@ export function expiresAt(a: Approval): number {
 	return a.kind === 'proposal' ? a.proposal.expiresAt : a.action.expiresAt;
 }
 
+/** versions of one proposal, like the server's `MAX_PLANS`: after
+ * that Change… is refused */
+export const MAX_PLANS = 10;
+
+/** a proposal whose newest plan can't be approved: the planner refused
+ * or failed */
+export function noPlan(a: Approval): boolean {
+	return a.kind === 'proposal' && newestPlan(a)?.refused !== false;
+}
+
 /** whether this admin can confirm it in the panel: with 2FA, or the
  * password when nothing was mailed (mailed before mail went off still
  * needs 2FA, the server says so); a proposal needs a plan */
 export function canConfirm(a: Approval, totp: boolean, mailOff: boolean) {
-	if (a.kind === 'proposal' && newestPlan(a)?.refused !== false) return false;
+	if (noPlan(a)) return false;
 	if (totp) return true;
 	return a.kind === 'proposal' ? mailOff : a.action.byPassword;
 }

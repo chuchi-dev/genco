@@ -11,7 +11,9 @@
 		canConfirm as confirmable,
 		createdAt,
 		expiresAt,
+		MAX_PLANS,
 		newestPlan,
+		noPlan,
 		requestedBy,
 		status,
 		statusText,
@@ -179,7 +181,17 @@
 				confirmed, it runs.
 			</p>
 		{/if}
-		{#if pending && !canConfirm}
+		{#if pending && item && proposal && noPlan(item)}
+			<p class="hint">
+				{#if proposal.plans.length < MAX_PLANS}
+					There is no plan to approve. Change… asks the planner to try
+					again, with your note.
+				{:else}
+					There is no plan to approve, and the planner wrote all its
+					versions. Reject… it, the agent can propose again.
+				{/if}
+			</p>
+		{:else if pending && !canConfirm}
 			<p class="hint">
 				Turn on two-factor login (Start → Two-Factor Login) to confirm
 				here, or use the link in the mail.
