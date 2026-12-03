@@ -17,7 +17,8 @@ use crate::error::Result;
 
 /// The longest plan, in characters.
 pub const MAX_PLAN: usize = 1500;
-/// Versions of one proposal, changes after that are refused.
+/// Versions of one proposal, changes after that are refused (the webui
+/// has it too, in `approvals.svelte.ts`).
 pub const MAX_PLANS: i64 = 10;
 
 /// The kinds a `Delete:` line names, as the planner writes them; "mail

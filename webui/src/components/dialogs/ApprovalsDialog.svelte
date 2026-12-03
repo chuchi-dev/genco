@@ -11,7 +11,9 @@
 		canConfirm as confirmable,
 		createdAt,
 		expiresAt,
+		MAX_PLANS,
 		newestPlan,
+		noPlan,
 		requestedBy,
 		status,
 		statusText,
@@ -179,10 +181,15 @@
 				confirmed, it runs.
 			</p>
 		{/if}
-		{#if pending && proposal && plan?.refused !== false}
+		{#if pending && item && proposal && noPlan(item)}
 			<p class="hint">
-				There is no plan to approve. Change… asks the planner to try
-				again, with your note.
+				{#if proposal.plans.length < MAX_PLANS}
+					There is no plan to approve. Change… asks the planner to try
+					again, with your note.
+				{:else}
+					There is no plan to approve, and the planner wrote all its
+					versions. Reject… it, the agent can propose again.
+				{/if}
 			</p>
 		{:else if pending && !canConfirm}
 			<p class="hint">
