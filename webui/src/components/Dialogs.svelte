@@ -108,7 +108,7 @@
 {:else if dialogs.open === 'agents'}
 	<AgentsDialog onclose={() => (dialogs.open = null)} />
 {:else if dialogs.open === 'approvals'}
-	<ApprovalsDialog onclose={() => (dialogs.open = null)} />
+	<ApprovalsDialog onclose={() => (dialogs.open = null)} {onchat} />
 {:else if dialogs.open === 'passwords'}
 	<PasswordsDialog onclose={() => (dialogs.open = null)} />
 {:else if dialogs.open === 'activity'}

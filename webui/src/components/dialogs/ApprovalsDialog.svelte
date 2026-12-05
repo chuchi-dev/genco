@@ -22,7 +22,6 @@
 	import { conversations } from '@/lib/conversations.svelte';
 	import { dialogs } from '@/lib/dialogs.svelte';
 	import { mail } from '@/lib/mail.svelte';
-	import { setChat } from '@/lib/router.svelte';
 	import { session } from '@/lib/session.svelte';
 	import Button from '../win/Button.svelte';
 	import Dialog from '../win/Dialog.svelte';
@@ -38,7 +37,14 @@
 	// Confirming here takes the 2FA code; without 2FA only the mail's link
 	// confirms. Asking for a changed plan and rejecting work here for any
 	// admin.
-	let { onclose }: { onclose: () => void } = $props();
+	let {
+		onclose,
+		onchat,
+	}: {
+		onclose: () => void;
+		/** shows a conversation in the agent's window */
+		onchat: (id: number) => void;
+	} = $props();
 
 	let selected = $state<string | null>(null);
 	// raw: the plan exactly as genco's agent gets it; request: what the
@@ -92,7 +98,7 @@
 
 	function approved(conversation: number) {
 		confirming = null;
-		setChat(conversation);
+		onchat(conversation);
 		load();
 	}
 
@@ -228,7 +234,11 @@
 			{view === 'request' ? 'Plan' : 'Request'}
 		</Button>
 		<Button
-			onclick={() => conversation && setChat(conversation)}
+			onclick={() => {
+				if (!conversation) return;
+				onclose();
+				onchat(conversation);
+			}}
 			disabled={!conversation}
 		>
 			Open Chat
