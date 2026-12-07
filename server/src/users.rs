@@ -413,18 +413,9 @@ async fn check_credentials(
 		} else {
 			"Login, too many wrong passwords, waiting"
 		};
+		reject(db, email, from, why, &key, MAX_PASSWORD_FAILURES).await;
 		// the same answer either way, it mustn't tell which emails exist
-		let err = Error::LoginIncorrect;
-		return Err(reject(
-			db,
-			email,
-			from,
-			why,
-			&key,
-			MAX_PASSWORD_FAILURES,
-			err,
-		)
-		.await);
+		return Err(Error::LoginIncorrect);
 	};
 
 	CODE_FAILURES.lock().unwrap().remove(&key);
@@ -457,8 +448,8 @@ async fn check_totp(
 		} else {
 			("Login, too many wrong codes, waiting", Error::TotpLocked)
 		};
-		let max = MAX_CODE_FAILURES;
-		return Err(reject(db, email, from, why, &key, max, err).await);
+		reject(db, email, from, why, &key, MAX_CODE_FAILURES).await;
+		return Err(err);
 	}
 
 	CODE_FAILURES.lock().unwrap().remove(&key);
@@ -496,13 +487,11 @@ async fn reject(
 	why: &str,
 	key: &str,
 	max: u32,
-	err: Error,
-) -> Error {
+) {
 	activity::log(&db.conn(), email, why, "", from, Some(false));
 	attempt_failed(key, max);
 	// slow down guessing
 	tokio::time::sleep(Duration::from_secs(1)).await;
-	err
 }
 
 async fn me(authed: Authed) -> Json<User> {
