@@ -109,7 +109,12 @@
 				bind:value={password}
 			/>
 			<label for="t-code">Code:</label>
-			<input id="t-code" inputmode="numeric" bind:value={code} />
+			<input
+				id="t-code"
+				inputmode="numeric"
+				autocomplete="one-time-code"
+				bind:value={code}
+			/>
 		</Form>
 	{:else}
 		<p>

@@ -413,9 +413,18 @@ async fn check_credentials(
 		} else {
 			"Login, too many wrong passwords, waiting"
 		};
-		return Err(
-			reject(db, email, from, why, &key, MAX_PASSWORD_FAILURES).await
-		);
+		// the same answer either way, it mustn't tell which emails exist
+		let err = Error::LoginIncorrect;
+		return Err(reject(
+			db,
+			email,
+			from,
+			why,
+			&key,
+			MAX_PASSWORD_FAILURES,
+			err,
+		)
+		.await);
 	};
 
 	CODE_FAILURES.lock().unwrap().remove(&key);
@@ -436,14 +445,20 @@ async fn check_totp(
 		return Err(Error::TotpRequired);
 	};
 	let key = format!("code:{user_id}");
-	let used = attempts_allowed(&key, MAX_CODE_FAILURES)
+	let allowed = attempts_allowed(&key, MAX_CODE_FAILURES);
+	let used = allowed
 		.then(|| check_code(secret, email, code, last_step))
 		.flatten()
 		.map(|step| use_step(db, user_id, step))
 		.transpose()?;
 	if used != Some(true) {
-		let why = "Login, wrong two-factor code";
-		return Err(reject(db, email, from, why, &key, MAX_CODE_FAILURES).await);
+		let (why, err) = if allowed {
+			("Login, wrong two-factor code", Error::TotpIncorrect)
+		} else {
+			("Login, too many wrong codes, waiting", Error::TotpLocked)
+		};
+		let max = MAX_CODE_FAILURES;
+		return Err(reject(db, email, from, why, &key, max, err).await);
 	}
 
 	CODE_FAILURES.lock().unwrap().remove(&key);
@@ -481,12 +496,13 @@ async fn reject(
 	why: &str,
 	key: &str,
 	max: u32,
+	err: Error,
 ) -> Error {
 	activity::log(&db.conn(), email, why, "", from, Some(false));
 	attempt_failed(key, max);
 	// slow down guessing
 	tokio::time::sleep(Duration::from_secs(1)).await;
-	Error::LoginIncorrect
+	err
 }
 
 async fn me(authed: Authed) -> Json<User> {
@@ -1547,6 +1563,33 @@ mod tests {
 		verify_step_up(&db, &b, &auth("other password", ""))
 			.await
 			.unwrap();
+	}
+
+	#[tokio::test]
+	async fn a_wrong_login_code_says_so() {
+		let db = Db::memory();
+		let (admin, secret) = admin_with_2fa(&db, 712, "code@example.ch");
+		let code = code_at(&secret, &admin.email, 0);
+		let check = |c: &str| {
+			let c = c.to_string();
+			let (db, secret, email) =
+				(db.clone(), secret.clone(), admin.email.clone());
+			async move {
+				check_totp(&db, &email, 712, &secret, 0, Some(&c), "test").await
+			}
+		};
+
+		assert!(matches!(check("000000").await, Err(Error::TotpIncorrect)));
+		check(&code).await.unwrap();
+		// used up, a password manager filling it twice
+		assert!(matches!(check(&code).await, Err(Error::TotpIncorrect)));
+
+		for _ in 0..MAX_CODE_FAILURES {
+			attempt_failed("code:712", MAX_CODE_FAILURES);
+		}
+		let next = code_at(&secret, &admin.email, 30);
+		assert!(matches!(check(&next).await, Err(Error::TotpLocked)));
+		CODE_FAILURES.lock().unwrap().remove("code:712");
 	}
 
 	#[test]
