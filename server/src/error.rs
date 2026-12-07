@@ -12,6 +12,11 @@ pub enum Error {
 	LoginIncorrect,
 	#[error("The code of the authenticator app is missing")]
 	TotpRequired,
+	/// the password was right, so saying which part failed gives nothing away
+	#[error("Wrong or already used code, try the next one")]
+	TotpIncorrect,
+	#[error("Too many wrong codes, wait a quarter of an hour")]
+	TotpLocked,
 	#[error("Missing session token in request")]
 	MissingSessionToken,
 	#[error("Invalid session token in request")]
@@ -37,6 +42,8 @@ impl Error {
 		match self {
 			Self::LoginIncorrect
 			| Self::TotpRequired
+			| Self::TotpIncorrect
+			| Self::TotpLocked
 			| Self::MissingSessionToken => StatusCode::UNAUTHORIZED,
 			Self::InvalidSessionToken
 			| Self::InvalidToken
