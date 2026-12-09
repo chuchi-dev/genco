@@ -356,7 +356,9 @@ field in the panel.
   key in /etc/genco/dkim (selector `genco`, the record is in the DNS
   check). postsrsd rewrites the sender of forwarded mail to the mail host
   (SRS). Webmail is SnappyMail on the mail host, `genco setup` updates
-  it.
+  it; users change their own mailbox password there (Settings →
+  Passphrase), saved passwords of the address in the mailbox's group
+  follow.
 - Importing a dump into a group's database: `genco database import
   <name> <file>` (.sql, .sql.gz or a zip with one). It saves the current
   content to the trash first and runs the dump as the group's database

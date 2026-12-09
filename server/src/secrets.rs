@@ -233,6 +233,45 @@ fn reveal(conn: &Connection, key_file: &Path, id: i64) -> Result<String> {
 	open(&key(key_file)?, &blob)
 }
 
+/// Gives the saved passwords of a login in a group (`username` is it, or
+/// the name holds it as a word, not inside a longer address) a new value,
+/// e.g. after a mailbox's user changed theirs; never ones of other groups
+/// or without one. Returns their names.
+pub fn replace_value(
+	conn: &Connection,
+	key_file: &Path,
+	group_id: i64,
+	login: &str,
+	value: &str,
+) -> Result<Vec<String>> {
+	let login = login.to_lowercase();
+	let names: Vec<(i64, String)> = list(conn)?
+		.into_iter()
+		.filter(|s| s.group_id == Some(group_id))
+		.filter(|s| {
+			s.username.trim().to_lowercase() == login
+				|| s.name
+					.to_lowercase()
+					.split(|c: char| {
+						!(c.is_alphanumeric() || "@.-_+".contains(c))
+					})
+					.any(|w| w.trim_end_matches('.') == login)
+		})
+		.map(|s| (s.id, s.name))
+		.collect();
+	if names.is_empty() {
+		return Ok(vec![]);
+	}
+	let key = key(key_file)?;
+	for (id, _) in &names {
+		conn.execute(
+			"UPDATE secrets SET value = ?1, updated_at = ?2 WHERE id = ?3",
+			params![seal(&key, value)?, now(), id],
+		)?;
+	}
+	Ok(names.into_iter().map(|(_, name)| name).collect())
+}
+
 // -------------------------------------------------------------------- cli
 
 #[derive(Debug, clap::Parser)]

@@ -94,6 +94,14 @@ pub async fn main(
 	step("webmail: SnappyMail, checked against its release key");
 	let version = crate::webmail::install().await?;
 	println!("    SnappyMail {version}");
+	let version = crate::webmail::install_plugin().await?;
+	println!("    its change-password plugin {version}");
+	// servers with mail turn it on now, the others when apply sets mail up
+	if let Ok(cfg) = Config::load(config_path) {
+		let changed = crate::webmail::settings(cfg.panel_port())
+			.map_err(|e| format!("webmail config: {e}"))?;
+		changed.into_iter().for_each(|c| println!("    {c}"));
+	}
 
 	step("daily backups with restic");
 	backups().await?;

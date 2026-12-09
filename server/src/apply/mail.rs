@@ -47,7 +47,7 @@ pub(super) async fn mail_services(
 		stop_filter(r).await;
 	}
 	if on && webmail::installed() {
-		webmail_service(r, changed).await;
+		webmail_service(r, cfg, changed).await;
 	}
 }
 
@@ -142,6 +142,7 @@ fn remove_unwritten(r: &mut Report, path: &Path) -> bool {
 /// SnappyMail's PHP and its site, its settings kept in line.
 pub(super) async fn webmail_service(
 	r: &mut Report,
+	cfg: &Config,
 	changed: &HashSet<PathBuf>,
 ) {
 	let unit = Path::new("/etc/systemd/system").join(webmail::UNIT);
@@ -155,9 +156,8 @@ pub(super) async fn webmail_service(
 	for path in webmail::remove_other_domains() {
 		r.info(format!("removed {}", path.display()));
 	}
-	match webmail::admin_panel_off() {
-		Ok(true) => r.info("webmail: admin panel off"),
-		Ok(false) => {}
+	match webmail::settings(cfg.panel_port()) {
+		Ok(changed) => changed.into_iter().for_each(|c| r.info(c)),
 		Err(e) => r.error(format!("webmail config: {e}")),
 	}
 }

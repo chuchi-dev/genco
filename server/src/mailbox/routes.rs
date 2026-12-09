@@ -251,6 +251,7 @@ pub fn routes() -> Router<AppState> {
 		.route("/mailboxes/{id}", post(update_mailbox))
 		.route("/forwards/{id}", delete(delete_forward))
 		.route("/groups/{id}/smtp", get(group_smtp))
+		.route("/webmail/password", post(webmail_password))
 }
 
 #[derive(Debug, Serialize)]
@@ -286,4 +287,65 @@ pub(super) async fn group_smtp(
 		password,
 		domains: g.mail_domains.iter().map(|d| d.name.clone()).collect(),
 	})))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct OwnPasswordReq {
+	pub(super) address: String,
+	pub(super) old_password: String,
+	pub(super) new_password: String,
+}
+
+/// The webmail changes the password of a logged-in user's mailbox: only
+/// with the webmail's key and straight to genco, not through nginx (which
+/// adds the client's address). It applies mail before it answers; once
+/// saved it answers ok even when that fails (logged, the next apply takes
+/// it), as the webmail only keeps the new password on success.
+pub(super) async fn webmail_password(
+	State(state): State<AppState>,
+	headers: axum::http::HeaderMap,
+	Json(req): Json<OwnPasswordReq>,
+) -> Result<Json<()>> {
+	let right = crate::webmail::token().is_some_and(|key| {
+		crate::tokens::bearer(&headers).is_some_and(|t| {
+			crate::tokens::hash(t) == crate::tokens::hash(&key)
+		})
+	});
+	if !right || headers.contains_key("x-forwarded-for") {
+		return Err(Error::Forbidden);
+	}
+
+	let address = req.address.trim().to_lowercase();
+	let res = change_own_password(
+		&state.db,
+		crate::secrets::key_file(),
+		&address,
+		req.old_password,
+		req.new_password,
+	)
+	.await;
+	let detail = match &res {
+		Ok(names) if !names.is_empty() => {
+			format!("saved password {} too", names.join(", "))
+		}
+		Ok(_) => String::new(),
+		Err(e) => e.to_string(),
+	};
+	crate::activity::log(
+		&state.db.conn(),
+		&address,
+		"Change own mailbox password (webmail)",
+		&address,
+		&detail,
+		Some(res.is_ok()),
+	);
+	res?;
+
+	let report = crate::apply::apply_mail(&state.cfg, &state.db).await;
+	state.events.send(Event::Tree);
+	if !report.ok {
+		tracing::error!("mail apply: {}", report.log.join("; "));
+	}
+	Ok(Json(()))
 }
