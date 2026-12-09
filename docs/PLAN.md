@@ -227,9 +227,15 @@ terminal.
       rejected, bounced, sent with a login), only counts and the last
       mail, 90 days in the stats database; the mail domain's page and
       `genco mail stats` show which mailboxes and forwards are used
+- [x] mailbox owners change their password in the webmail (operator
+      2026-12-09): SnappyMail's change-password plugin (signed, installed
+      by `genco setup`) with a genco driver that calls
+      `/api/webmail/password` on localhost with the webmail's key; genco
+      checks the current password (5 wrong ones: a quarter of an hour),
+      saves the new one, updates saved passwords of the address in the
+      mailbox's group and applies mail before it answers
 - [ ] later: learn spam/ham from moves into and out of Junk (imapsieve),
-      Sieve filters and vacation replies in the webmail (ManageSieve),
-      mailbox owners change their password themselves
+      Sieve filters and vacation replies in the webmail (ManageSieve)
 
 ### 10b. Password store (operator 2026-11-01)
 - [x] passwords for the admins (Start → Passwords, `genco secret`):

@@ -21,7 +21,7 @@ use std::sync::Arc;
 use axum::extract::{Path as UrlPath, State};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension as _, params};
 use serde::{Deserialize, Serialize};
 
 use crate::AppState;
@@ -366,6 +366,75 @@ pub async fn set_mailbox(
 	Ok(())
 }
 
+/// wrong current passwords in a row before a mailbox's own change waits
+const MAX_OWN_FAILURES: u32 = 5;
+
+/// A user changes the password of their own mailbox in the webmail: only
+/// with the current one, a few wrong ones in a row and the address waits
+/// a quarter of an hour. Saved passwords of the address in the mailbox's
+/// group (its user name, or the address in the name) get the new one too;
+/// returns their names.
+/// The new password is saved even when they can't be updated (logged).
+pub async fn change_own_password(
+	db: &Db,
+	key_file: &std::path::Path,
+	address: &str,
+	old: String,
+	new: String,
+) -> Result<Vec<String>> {
+	use crate::users::{attempt_failed, attempts_allowed, attempts_cleared};
+
+	let address = address.trim().to_lowercase();
+	let key = format!("mailbox:{address}");
+	if !attempts_allowed(&key, MAX_OWN_FAILURES) {
+		return Err(Error::Invalid(
+			"too many wrong passwords, wait a quarter of an hour".into(),
+		));
+	}
+	// counted before the check: parallel guesses don't get around it
+	attempt_failed(&key, MAX_OWN_FAILURES);
+
+	let found: Option<(i64, i64, String)> = db
+		.conn()
+		.query_row(
+			"SELECT b.id, d.group_id, b.password_hash FROM mailboxes b
+			JOIN mail_domains d ON d.id = b.mail_domain_id
+			WHERE b.local_part || '@' || d.name = ?1",
+			[&address],
+			|r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+		)
+		.optional()?;
+	let right = match &found {
+		Some((_, _, hash)) => {
+			let hash = hash.trim_start_matches("{BLF-CRYPT}").to_string();
+			tokio::task::spawn_blocking(move || {
+				bcrypt::verify(old, &hash).unwrap_or(false)
+			})
+			.await
+			.unwrap_or(false)
+		}
+		None => false,
+	};
+	let Some((id, group_id, _)) = found.filter(|_| right) else {
+		tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+		return Err(Error::Invalid("the current password is wrong".into()));
+	};
+	attempts_cleared(&key);
+
+	set_mailbox(db, id, Some(new.clone()), None).await?;
+	let synced = crate::secrets::replace_value(
+		&db.conn(),
+		key_file,
+		group_id,
+		&address,
+		&new,
+	);
+	Ok(synced.unwrap_or_else(|e| {
+		tracing::error!("saved passwords of {address}: {e}");
+		vec![]
+	}))
+}
+
 /// What an address of a domain is already: "mailbox", "forward" or
 /// "send-only address". One address is only one of them.
 fn address_in_use(
@@ -506,6 +575,90 @@ mod tests {
 				.await
 				.unwrap_err();
 		assert!(refused.to_string().contains("send-only"), "{refused}");
+	}
+
+	#[tokio::test]
+	async fn users_change_their_own_password_with_the_current_one() {
+		let key = std::env::temp_dir()
+			.join(format!("genco-key-{}", rand::random::<u32>()));
+		let db = crate::db::Db::memory();
+		group_with_domains(&db.conn());
+		add_mailbox(&db, 1, "info", "old password".into(), None)
+			.await
+			.unwrap();
+		db.conn()
+			.execute(
+				"INSERT INTO domain_groups (name, client_id, created_at)
+				VALUES ('other', 1, 0)",
+				[],
+			)
+			.unwrap();
+		// not the one of a longer address, nor of another group or none
+		for (name, user, group) in [
+			("shop mailbox info@shop.ch", "", Some(1)),
+			("Mail", "INFO@shop.ch", Some(1)),
+			("Mail of xinfo@shop.ch", "", Some(1)),
+			("Other info@shop.ch", "", Some(2)),
+			("Google", "info@shop.ch", None),
+		] {
+			db.conn()
+				.execute(
+					"INSERT INTO secrets (name, username, group_id, url, note,
+					value, created_by, created_at, updated_at)
+					VALUES (?1, ?2, ?3, '', '', ?4, 't', 0, 0)",
+					params![
+						name,
+						user,
+						group,
+						crate::secrets::seal_with(&key, "old password")
+							.unwrap()
+					],
+				)
+				.unwrap();
+		}
+		let change = |old: &str, new: &str| {
+			change_own_password(
+				&db,
+				&key,
+				"Info@shop.ch",
+				old.into(),
+				new.into(),
+			)
+		};
+
+		let wrong = change("guess", "new password").await.unwrap_err();
+		assert!(wrong.to_string().contains("current password is wrong"));
+		let short = change("old password", "short").await.unwrap_err();
+		assert!(short.to_string().contains("at least 10"), "{short}");
+
+		let mut synced = change("old password", "new password").await.unwrap();
+		synced.sort();
+		assert_eq!(synced, ["Mail", "shop mailbox info@shop.ch"]);
+		let hash: String = db
+			.conn()
+			.query_row("SELECT password_hash FROM mailboxes", [], |r| r.get(0))
+			.unwrap();
+		let hash = hash.trim_start_matches("{BLF-CRYPT}");
+		assert!(bcrypt::verify("new password", hash).unwrap());
+		let blob: Vec<u8> = db
+			.conn()
+			.query_row(
+				"SELECT value FROM secrets WHERE name = 'Mail'",
+				[],
+				|r| r.get(0),
+			)
+			.unwrap();
+		let value = crate::secrets::open_with(&key, &blob).unwrap();
+		assert_eq!(value, "new password");
+
+		// a few wrong ones and even the right one waits
+		for _ in 0..MAX_OWN_FAILURES {
+			change("guess", "newer password").await.unwrap_err();
+		}
+		let waits = change("new password", "newer password").await.unwrap_err();
+		assert!(waits.to_string().contains("too many"), "{waits}");
+		crate::users::attempts_cleared("mailbox:info@shop.ch");
+		std::fs::remove_file(&key).unwrap();
 	}
 
 	#[test]

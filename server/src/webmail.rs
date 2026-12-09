@@ -2,7 +2,9 @@
 //! PHP. `genco setup` installs or updates it from snappymail.eu, checked
 //! against the release key in this repository; `apply` writes its PHP
 //! pool, unit, nginx site and the one domain setting that sends every
-//! login to this server's IMAP and SMTP.
+//! login to this server's IMAP and SMTP. Users change their mailbox
+//! password with SnappyMail's change-password plugin, its genco driver
+//! asks genco (`/api/webmail/password`).
 
 use std::path::{Path, PathBuf};
 
@@ -20,6 +22,16 @@ const SOCKET: &str = "/run/genco-webmail/php-fpm.sock";
 const POOL: &str = "/etc/genco/webmail/php-fpm.conf";
 const RELEASE: &str = "https://snappymail.eu/repository/latest.tar.gz";
 const KEY: &str = include_str!("webmail/snappymail-releases.asc");
+/// SnappyMail's change-password plugin and genco's driver next to it
+/// (the plugin looks for `../change-password-<name>/driver.php`), only
+/// root writes them; the data folder links the plugin.
+const PLUGINS: &str = "/usr/local/share/genco-webmail-plugins";
+const PLUGIN: &str = "change-password";
+const REPOSITORY: &str = "https://snappymail.eu/repository/v2";
+const DRIVER: &str = include_str!("webmail/genco-driver.php");
+/// The webmail's key for changing passwords in genco, only root and the
+/// webmail read it.
+const TOKEN: &str = "/etc/genco/webmail/password-token";
 
 pub fn installed() -> bool {
 	Path::new(APP).join("index.php").exists()
@@ -30,18 +42,13 @@ pub fn installed() -> bool {
 pub async fn install() -> Result<String, String> {
 	let tmp = sh("mktemp -d /tmp/genco-webmail.XXXXXX").await?;
 	let tmp = tmp.as_str();
-	sh(&format!("mkdir -p {tmp}/x")).await?;
-	std::fs::write(format!("{tmp}/key.asc"), KEY).map_err(|e| e.to_string())?;
+	fetch_signed(tmp, RELEASE, "release.tar.gz")
+		.await
+		.map_err(|e| format!("SnappyMail download or signature: {e}"))?;
 	sh(&format!(
-		"cd {tmp} && curl -fsSL -o release.tar.gz {RELEASE} \
-		&& curl -fsSL -o release.tar.gz.asc {RELEASE}.asc \
-		&& gpg --batch --quiet --no-default-keyring --keyring {tmp}/keys.gpg \
-			--import key.asc \
-		&& gpgv --keyring {tmp}/keys.gpg release.tar.gz.asc release.tar.gz \
-		&& tar xzf release.tar.gz -C x"
+		"mkdir -p {tmp}/x && tar xzf {tmp}/release.tar.gz -C {tmp}/x"
 	))
-	.await
-	.map_err(|e| format!("SnappyMail download or signature: {e}"))?;
+	.await?;
 
 	let version = std::fs::read_to_string(format!("{tmp}/x/data/VERSION"))
 		.map_err(|e| e.to_string())?
@@ -70,6 +77,104 @@ pub async fn install() -> Result<String, String> {
 	}
 	sh(&format!("rm -rf {tmp}")).await?;
 	Ok(version)
+}
+
+/// Downloads `url` and its signature into `dir` as `file` and checks it
+/// against SnappyMail's release key.
+async fn fetch_signed(dir: &str, url: &str, file: &str) -> Result<(), String> {
+	std::fs::write(format!("{dir}/key.asc"), KEY).map_err(|e| e.to_string())?;
+	sh(&format!(
+		"cd {dir} && curl -fsSL -o {file} {url} \
+		&& curl -fsSL -o {file}.asc {url}.asc \
+		&& gpg --batch --quiet --no-default-keyring --keyring {dir}/keys.gpg \
+			--import key.asc \
+		&& gpgv --keyring {dir}/keys.gpg {file}.asc {file}"
+	))
+	.await?;
+	Ok(())
+}
+
+/// Puts the latest change-password plugin in place, checked like the
+/// release, with genco's driver. Returns its version.
+pub async fn install_plugin() -> Result<String, String> {
+	let tmp = sh("mktemp -d /tmp/genco-webmail.XXXXXX").await?;
+	let tmp = tmp.as_str();
+	sh(&format!(
+		"curl -fsSL -o {tmp}/packages.json {REPOSITORY}/packages.json"
+	))
+	.await?;
+	let packages = std::fs::read_to_string(format!("{tmp}/packages.json"))
+		.map_err(|e| e.to_string())?;
+	let (file, version) = plugin_release(&packages)?;
+	fetch_signed(tmp, &format!("{REPOSITORY}/{file}"), "plugin.tgz")
+		.await
+		.map_err(|e| format!("{PLUGIN} plugin download or signature: {e}"))?;
+
+	let driver = format!("{tmp}/x/{PLUGIN}-genco");
+	sh(&format!(
+		"mkdir -p {driver} && tar xf {tmp}/plugin.tgz -C {tmp}/x \
+		&& test -f {tmp}/x/{PLUGIN}/index.php"
+	))
+	.await?;
+	std::fs::write(format!("{driver}/driver.php"), DRIVER)
+		.map_err(|e| e.to_string())?;
+	sh(&format!(
+		"chown -R root:root {tmp}/x && chmod -R go-w,a+rX {tmp}/x \
+		&& rm -rf {PLUGINS}.old && {{ [ ! -e {PLUGINS} ] || mv {PLUGINS} {PLUGINS}.old; }} \
+		&& mv {tmp}/x {PLUGINS} && rm -rf {PLUGINS}.old {tmp}"
+	))
+	.await?;
+	Ok(version)
+}
+
+/// The file and version of the newest change-password plugin in the
+/// repository's list; only `plugins/change-password-<digits and dots>.tgz`
+/// goes into the shell.
+fn plugin_release(packages: &str) -> Result<(String, String), String> {
+	let list: Vec<serde_json::Value> =
+		serde_json::from_str(packages).map_err(|e| e.to_string())?;
+	let parts = |v: &str| -> Vec<u32> {
+		v.split('.').map(|p| p.parse().unwrap_or(0)).collect()
+	};
+	let version = list
+		.iter()
+		.filter(|p| p["id"] == PLUGIN)
+		.filter_map(|p| p["version"].as_str())
+		.filter(|v| {
+			!v.is_empty() && v.chars().all(|c| c.is_ascii_digit() || c == '.')
+		})
+		.max_by_key(|v| parts(v))
+		.ok_or(format!("no {PLUGIN} plugin in SnappyMail's repository"))?;
+	Ok((
+		format!("plugins/{PLUGIN}-{version}.tgz"),
+		version.to_string(),
+	))
+}
+
+/// The key the webmail sends with a password change, once `settings`
+/// made it; none while the file is missing or not a whole key.
+pub fn token() -> Option<String> {
+	let key = std::fs::read_to_string(TOKEN).ok()?.trim().to_string();
+	(key.len() == 64).then_some(key)
+}
+
+/// Makes the webmail's key once, only readable by root from the start.
+fn make_token() -> std::io::Result<String> {
+	use std::io::Write as _;
+	use std::os::unix::fs::OpenOptionsExt as _;
+
+	std::fs::create_dir_all(Path::new(TOKEN).parent().unwrap())?;
+	let new = std::fs::OpenOptions::new()
+		.write(true)
+		.create_new(true)
+		.mode(0o600)
+		.open(TOKEN);
+	match new {
+		Ok(mut f) => f.write_all(crate::util::random_hex(32).as_bytes())?,
+		Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+		Err(e) => return Err(e),
+	}
+	token().ok_or_else(|| std::io::Error::other(format!("{TOKEN} is no key")))
 }
 
 /// The domain setting for every login (`default` is SnappyMail's `*`):
@@ -131,7 +236,7 @@ pm = ondemand
 pm.max_children = 10
 pm.process_idle_timeout = 60s
 catch_workers_output = yes
-php_admin_value[open_basedir] = {APP}/:{DATA}/:/tmp/
+php_admin_value[open_basedir] = {APP}/:{PLUGINS}/:{DATA}/:/tmp/
 php_admin_value[upload_tmp_dir] = /tmp
 php_admin_value[memory_limit] = 256M
 php_admin_value[upload_max_filesize] = 25M
@@ -262,39 +367,153 @@ pub fn files(host: &str, cert: bool) -> Vec<File> {
 	]
 }
 
-const CONFIG: &str = "_data_/_default_/configs/application.ini";
+const DEFAULT: &str = "_data_/_default_";
 
-/// Turns SnappyMail's admin panel off in its config, which SnappyMail
-/// writes itself on its first request. True if it changed.
-pub fn admin_panel_off() -> std::io::Result<bool> {
-	let path = Path::new(DATA).join(CONFIG);
-	let Ok(ini) = std::fs::read_to_string(&path) else {
-		// not there yet: SnappyMail fills in the rest
-		std::fs::create_dir_all(path.parent().unwrap())?;
-		std::fs::write(&path, "[security]\nallow_admin_panel = Off\n")?;
-		let _ = std::process::Command::new("chown")
-			.args([&format!("{USER}:{USER}"), &path.display().to_string()])
-			.status();
-		return Ok(true);
-	};
-	let mut changed = false;
-	let lines: Vec<String> = ini
-		.lines()
-		.map(|l| {
-			if l.trim_start().starts_with("allow_admin_panel")
-				&& !l.contains("Off")
-			{
-				changed = true;
-				"allow_admin_panel = Off".to_string()
-			} else {
-				l.to_string()
-			}
-		})
-		.collect();
-	if changed {
-		std::fs::write(&path, lines.join("\n") + "\n")?;
+/// SnappyMail's settings, which it writes itself on its first request:
+/// its admin panel off, the change-password plugin on with genco's driver
+/// once setup installed it. What changed. Its data folder is the
+/// webmail's, so the webmail user reads and writes there: root would
+/// follow links it put in.
+pub fn settings(panel_port: u16) -> std::io::Result<Vec<&'static str>> {
+	let dir = Path::new(DATA).join(DEFAULT);
+	if !dir.exists() {
+		return Ok(vec![]);
+	}
+	let mut changed = vec![];
+	let plugin = Path::new(PLUGINS).join(PLUGIN).join("index.php").exists();
+
+	let path = dir.join("configs/application.ini");
+	let old = as_webmail("cat \"$1\" 2>/dev/null || true", &[&path], "")?;
+	let mut ini = old.clone();
+	set_ini(&mut ini, "security", "allow_admin_panel", "Off");
+	if plugin {
+		set_ini(&mut ini, "plugins", "enable", "On");
+		set_ini(
+			&mut ini,
+			"plugins",
+			"enabled_list",
+			&format!("\"{PLUGIN}\""),
+		);
+	}
+	if ini != old {
+		write_private(&path, &ini)?;
+		changed.push("webmail: admin panel off, password change on");
+	}
+	if !plugin {
+		return Ok(changed);
+	}
+
+	let link = dir.join("plugins").join(PLUGIN);
+	let target = Path::new(PLUGINS).join(PLUGIN);
+	if std::fs::read_link(&link).ok().as_deref() != Some(target.as_path()) {
+		as_webmail(
+			"mkdir -p \"${1%/*}\" && ln -sfn \"$2\" \"$1\"",
+			&[&link, &target],
+			"",
+		)?;
+		changed.push("webmail: linked the change-password plugin");
+	}
+
+	let path = dir.join(format!("configs/plugin-{PLUGIN}.json"));
+	let config = plugin_config(panel_port, &make_token()?);
+	let old = as_webmail("cat \"$1\" 2>/dev/null || true", &[&path], "")?;
+	if old != config {
+		write_private(&path, &config)?;
+		changed.push("webmail: password change settings");
 	}
 	Ok(changed)
+}
+
+/// Writes a file only the webmail reads.
+fn write_private(path: &Path, content: &str) -> std::io::Result<()> {
+	as_webmail(
+		"umask 077 && mkdir -p \"${1%/*}\" && cat > \"$1\"",
+		&[path],
+		content,
+	)
+	.map(|_| ())
+}
+
+/// Runs `sh -c script` with `args` as the webmail user, `input` on its
+/// stdin; its output.
+fn as_webmail(
+	script: &str,
+	args: &[&Path],
+	input: &str,
+) -> std::io::Result<String> {
+	use std::io::Write as _;
+	use std::process::{Command, Stdio};
+
+	let mut child = Command::new("runuser")
+		.args(["-u", USER, "--", "sh", "-c", script, "sh"])
+		.args(args)
+		.stdin(Stdio::piped())
+		.stdout(Stdio::piped())
+		.stderr(Stdio::piped())
+		.spawn()?;
+	child.stdin.take().unwrap().write_all(input.as_bytes())?;
+	let out = child.wait_with_output()?;
+	if !out.status.success() {
+		return Err(std::io::Error::other(format!(
+			"{script}: {}",
+			String::from_utf8_lossy(&out.stderr).trim()
+		)));
+	}
+	String::from_utf8(out.stdout).map_err(std::io::Error::other)
+}
+
+/// The change-password plugin's settings: SnappyMail's checks of a new
+/// password, the breach check, genco's driver for every address.
+fn plugin_config(panel_port: u16, token: &str) -> String {
+	serde_json::to_string_pretty(&serde_json::json!({
+		"plugin": {
+			"pass_min_length": 10,
+			"pass_min_strength": 70,
+			"check_hibp": true,
+			"driver_genco_enabled": true,
+			"driver_genco_allowed_emails": "*",
+			"genco_url": format!(
+				"http://127.0.0.1:{panel_port}/api/webmail/password"
+			),
+			"genco_token": token,
+		}
+	}))
+	.unwrap()
+		+ "\n"
+}
+
+/// Sets `key = value` in `[section]` of an INI text, adding the key or
+/// the section when missing.
+fn set_ini(ini: &mut String, section: &str, key: &str, value: &str) {
+	let line = format!("{key} = {value}");
+	let mut current = "";
+	let mut header = None;
+	let mut lines: Vec<String> = ini.lines().map(String::from).collect();
+	for (i, l) in lines.iter_mut().enumerate() {
+		let t = l.trim();
+		if let Some(name) =
+			t.strip_prefix('[').and_then(|t| t.strip_suffix(']'))
+		{
+			current = name;
+			if name == section {
+				header = Some(i);
+			}
+			continue;
+		}
+		let found = t
+			.split_once('=')
+			.is_some_and(|(k, _)| k.trim() == key && current == section);
+		if found {
+			*l = line;
+			*ini = lines.join("\n") + "\n";
+			return;
+		}
+	}
+	match header {
+		Some(i) => lines.insert(i + 1, line),
+		None => lines.extend([format!("[{section}]"), line]),
+	}
+	*ini = lines.join("\n") + "\n";
 }
 
 /// SnappyMail's sample domains (gmail, hotmail) would let anyone use it
@@ -326,6 +545,60 @@ mod tests {
 		assert_eq!(v["SMTP"]["port"], 465);
 		assert_eq!(v["SMTP"]["useAuth"], true);
 		assert_eq!(v["Sieve"]["enabled"], false);
+	}
+
+	#[test]
+	fn ini_keys_are_set_in_their_section() {
+		let mut ini =
+			"[labs]\nenable = Off\n\n[plugins]\n; on?\nenable = Off\n"
+				.to_string();
+		set_ini(&mut ini, "plugins", "enable", "On");
+		set_ini(&mut ini, "plugins", "enabled_list", "\"change-password\"");
+		set_ini(&mut ini, "security", "allow_admin_panel", "Off");
+		assert_eq!(
+			ini,
+			"[labs]\nenable = Off\n\n[plugins]\n\
+			enabled_list = \"change-password\"\n; on?\nenable = On\n\
+			[security]\nallow_admin_panel = Off\n"
+		);
+
+		let mut empty = String::new();
+		set_ini(&mut empty, "security", "allow_admin_panel", "Off");
+		assert_eq!(empty, "[security]\nallow_admin_panel = Off\n");
+	}
+
+	#[test]
+	fn the_newest_plugin_release_and_nothing_for_the_shell() {
+		let packages = r#"[
+			{"id": "change-password", "version": "3.2.1"},
+			{"id": "change-password", "version": "3.10.0"},
+			{"id": "change-password", "version": "9; rm -rf /"},
+			{"id": "change-password-ldap", "version": "9.0"}
+		]"#;
+		assert_eq!(
+			plugin_release(packages).unwrap(),
+			(
+				"plugins/change-password-3.10.0.tgz".to_string(),
+				"3.10.0".to_string()
+			)
+		);
+		assert!(plugin_release("[]").is_err());
+	}
+
+	#[test]
+	fn the_driver_asks_genco_on_localhost() {
+		let v: serde_json::Value =
+			serde_json::from_str(&plugin_config(4100, "k")).unwrap();
+		let p = &v["plugin"];
+		assert_eq!(
+			p["genco_url"],
+			"http://127.0.0.1:4100/api/webmail/password"
+		);
+		assert_eq!(p["genco_token"], "k");
+		assert_eq!(p["driver_genco_enabled"], true);
+		assert_eq!(p["pass_min_length"], 10);
+		// the plugin finds the driver as change-password-genco/driver.php
+		assert!(DRIVER.contains("class ChangePasswordgencoDriver"));
 	}
 
 	#[test]

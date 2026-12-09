@@ -1003,6 +1003,11 @@ pub fn attempt_failed(key: &str, max: u32) {
 	}
 }
 
+/// The right one: the count of `key` starts over.
+pub fn attempts_cleared(key: &str) {
+	CODE_FAILURES.lock().unwrap().remove(key);
+}
+
 fn totp(secret: &str, email: &str) -> Option<TOTP> {
 	let bytes = Secret::Encoded(secret.into()).to_bytes().ok()?;
 	TOTP::new(

@@ -386,9 +386,11 @@ pub async fn record(
 	next: Next,
 ) -> Response {
 	// below /api; the login and invites log themselves, with the email,
-	// and the links of proposal mails with their admin (never the token)
+	// the links of proposal mails with their admin (never the token) and
+	// the webmail's password changes with the mailbox
 	let path = req.uri().path().to_string();
 	let own = path == "/users/login"
+		|| path == "/webmail/password"
 		|| path.starts_with("/users/invite/")
 		|| path.starts_with("/proposal-links/");
 	let Some(action) = describe(req.method(), &path).filter(|_| !own) else {
