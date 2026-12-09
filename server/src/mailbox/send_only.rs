@@ -68,6 +68,7 @@ pub(super) async fn add(
 ) -> Result<i64> {
 	let local = local.trim().to_lowercase();
 	check_local_part(&local)?;
+	super::check_not_dmarc(&local)?;
 	let password = util::random_hex(16);
 	let hash = hash(password.clone()).await?;
 

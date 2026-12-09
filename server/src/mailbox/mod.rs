@@ -43,6 +43,7 @@ pub use conf::{
 pub use counts::{Counter, SCHEMA as COUNTS_SCHEMA};
 use dns::*;
 pub use dns::{DnsRecord, panel_dns};
+pub(crate) use routes::domain_by_id;
 pub use routes::routes;
 pub use send_only::SendOnly;
 
@@ -177,6 +178,17 @@ fn check_local_part(local: &str) -> Result<()> {
 	if !ok {
 		return Err(Error::Invalid(format!(
 			"{local} is no valid address before the @ (a-z, 0-9, . _ + -)"
+		)));
+	}
+	Ok(())
+}
+
+/// The DMARC report address of every receiving domain is genco's.
+fn check_not_dmarc(local: &str) -> Result<()> {
+	if local == crate::dmarc::LOCAL {
+		return Err(Error::Invalid(format!(
+			"{local}@ is reserved, genco receives the domain's DMARC reports \
+			there"
 		)));
 	}
 	Ok(())
@@ -319,6 +331,7 @@ pub async fn add_mailbox(
 ) -> Result<i64> {
 	let local = local.trim().to_lowercase();
 	check_local_part(&local)?;
+	check_not_dmarc(&local)?;
 	{
 		let conn = db.conn();
 		check_hosting(&conn, "no new mailboxes")?;
@@ -485,8 +498,12 @@ fn set_forward(
 			)));
 		}
 		// a forward gets its new targets, also with hosting off
+		// one made before genco took the address stays
 		Some(_) => {}
-		None => check_hosting(conn, "no new forwards")?,
+		None => {
+			check_not_dmarc(&local)?;
+			check_hosting(conn, "no new forwards")?;
+		}
 	}
 	let targets: Vec<String> = targets
 		.iter()
@@ -518,7 +535,7 @@ fn set_forward(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
 	use super::*;
 
 	#[test]
@@ -530,6 +547,33 @@ mod tests {
 		assert!(check_local_part("a..b").is_err());
 		assert!(check_local_part("a b").is_err());
 		assert!(check_local_part("Ä").is_err());
+	}
+
+	#[tokio::test]
+	async fn the_dmarc_address_is_genco_s() {
+		let db = crate::db::Db::memory();
+		group_with_domains(&db.conn());
+		let to = vec!["a@b.ch".to_string()];
+		let refused =
+			set_forward(&db.conn(), 1, "dmarc-reports", &to).unwrap_err();
+		assert!(refused.to_string().contains("reserved"), "{refused}");
+		let pw = "long enough pw".to_string();
+		let refused = add_mailbox(&db, 1, "dmarc-reports", pw, None)
+			.await
+			.unwrap_err();
+		assert!(refused.to_string().contains("reserved"), "{refused}");
+		// a forward from before stays and can change
+		db.conn()
+			.execute(
+				"INSERT INTO mail_forwards (mail_domain_id, local_part,
+				targets, created_at) VALUES (1, 'dmarc-reports', '[]', 0)",
+				[],
+			)
+			.unwrap();
+		set_forward(&db.conn(), 1, "dmarc-reports", &to).unwrap();
+		// as a target elsewhere it is an address like any other
+		set_forward(&db.conn(), 1, "info", &["dmarc-reports@x.ch".into()])
+			.unwrap();
 	}
 
 	#[test]
@@ -552,7 +596,7 @@ mod tests {
 		add_domain(&conn, 1, "shop.ch", false).unwrap();
 	}
 
-	pub(super) fn group_with_domains(conn: &Connection) {
+	pub(crate) fn group_with_domains(conn: &Connection) {
 		conn.execute_batch(
 			"INSERT INTO clients (name, created_at) VALUES ('c', 0);
 			INSERT INTO domain_groups (name, client_id, created_at)
