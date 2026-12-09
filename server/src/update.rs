@@ -29,7 +29,7 @@ const REPO: &str = "chuchi-dev/genco";
 const DIR: &str = "/var/lib/genco/updates";
 /// where `genco runner update` downloads, only root writes /var/cache
 const RUNNER_DIR: &str = "/var/cache/genco-runner-update";
-const BIN: &str = "/usr/local/bin/genco";
+pub const BIN: &str = "/usr/local/bin/genco";
 const UNIT: &str = "genco-update";
 const SIGNERS: &str = include_str!("update/allowed_signers");
 /// when the nightly check runs, local time

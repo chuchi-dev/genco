@@ -111,6 +111,9 @@ pub(super) async fn postfix(
 	if submission(r, submit).await {
 		reload = true;
 	}
+	if dmarc_service(r, mailbox::enabled(groups)).await {
+		reload = true;
+	}
 	if restart {
 		r.run(&["systemctl", "restart", "postfix"]).await;
 	} else if reload {
@@ -189,6 +192,7 @@ pub(super) async fn prepare_mail(r: &mut Report, groups: &[Group]) {
 		return;
 	}
 	ensure_vmail(r).await;
+	ensure_dmarc_spool(r).await;
 	match mailfilter::ensure_keys(groups).await {
 		Ok(made) => {
 			for d in made {
@@ -258,6 +262,56 @@ pub(super) async fn postconf(names: &[&str]) -> Vec<String> {
 		.await;
 	let out = out.map(|o| String::from_utf8_lossy(&o.stdout).to_string());
 	out.unwrap_or_default().lines().map(String::from).collect()
+}
+
+/// The pipe that hands DMARC reports to `genco dmarc-receive` in
+/// master.cf, at most two at a time, removed when off. True if changed.
+pub(super) async fn dmarc_service(r: &mut Report, on: bool) -> bool {
+	let key = format!("{}/unix", dmarc::TRANSPORT);
+	let out = Command::new("postconf").args(["-M", &key]).output().await;
+	let now = out
+		.map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+		.unwrap_or_default();
+	if !on {
+		return !now.is_empty() && r.run(&["postconf", "-MX", &key]).await;
+	}
+	let line = dmarc_service_line();
+	// postconf prints the fields with its own spacing
+	let same = now.split_whitespace().eq(line.split_whitespace());
+	if same {
+		return false;
+	}
+	let ok = r.run(&["postconf", "-M", &format!("{key}={line}")]).await;
+	if ok {
+		r.info("postfix: DMARC reports go to genco");
+	}
+	ok
+}
+
+fn dmarc_service_line() -> String {
+	format!(
+		"{} unix - n n - 2 pipe user={} argv={} dmarc-receive",
+		dmarc::TRANSPORT,
+		dmarc::USER,
+		crate::update::BIN
+	)
+}
+
+/// The receiver's user and its spool, only it writes there.
+pub(super) async fn ensure_dmarc_spool(r: &mut Report) {
+	if user_ids(dmarc::USER).is_none() {
+		super::group::add_user(r, dmarc::USER, dmarc::SPOOL).await;
+	}
+	let Some((uid, gid)) = user_ids(dmarc::USER) else {
+		return;
+	};
+	let dir = Path::new(dmarc::SPOOL);
+	let made = std::fs::create_dir_all(dir)
+		.and_then(|()| chown(dir, Some(uid), Some(gid)))
+		.and_then(|()| set_mode(dir, 0o700));
+	if let Err(e) = made {
+		r.error(format!("{}: {e}", dir.display()));
+	}
 }
 
 /// Ports 587 and 465 in master.cf, removed when off. True if changed.

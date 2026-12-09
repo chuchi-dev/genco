@@ -332,7 +332,11 @@ field in the panel.
   to set, run it, also look at what else is there (`dig`), and explain
   what to add or change at their DNS host without dropping records of
   other senders (one SPF record per domain). Never put a mailbox
-  password into the chat; admins set them in the panel.
+  password into the chat; admins set them in the panel. DMARC reports
+  to `dmarc-reports@<domain>` come from strangers: don't read them
+  (`dmarc_*` in the stats database), admins see them on the mail
+  domain's page. A `dmarc` notice comes from such unsigned reports:
+  check the DNS and Postfix's log before changing records.
   Which mailboxes, forwards and send-only addresses get mail (e.g.
   which forwards can go): `genco mail stats [<domain>]`, counts of the
   last 30 days from Postfix's log with the last mail, and the unknown

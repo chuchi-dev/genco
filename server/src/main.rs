@@ -15,6 +15,7 @@ mod conversations;
 mod costs;
 mod db;
 mod deploy;
+mod dmarc;
 mod dns;
 mod dumps;
 mod engines;
@@ -159,6 +160,10 @@ pub(crate) enum Cmd {
 	/// Manage the admins of the panel
 	#[clap(subcommand)]
 	User(UserCmd),
+	/// Postfix pipes each mail to a DMARC report address into this, as
+	/// the user genco-dmarc; it keeps the checked report for the server
+	#[clap(hide = true)]
+	DmarcReceive,
 	/// Mail domains, mailboxes, forwards and their DNS
 	#[clap(subcommand)]
 	Mail(mailbox::MailCmd),
@@ -310,9 +315,18 @@ pub struct AppState {
 	stats: stats::StatsDb,
 }
 
-#[tokio::main]
-async fn main() {
+fn main() {
 	let args = Args::parse();
+	// runs as genco-dmarc, which can't read the config; before the
+	// runtime, whose threads' memory would count against its limit
+	if let Cmd::DmarcReceive = args.cmd {
+		std::process::exit(dmarc::receive());
+	}
+	start(args);
+}
+
+#[tokio::main]
+async fn start(args: Args) {
 	// a command piped into `head` ends quietly instead of panicking on
 	// the closed stdout; long jobs keep getting EPIPE as an error, their
 	// sockets and child pipes must not kill them
@@ -379,7 +393,7 @@ async fn run(args: Args) -> Result<(), String> {
 		} => deploy_cmd(cfg, group, git_ref, artifact).await,
 		Cmd::Runners(cmd) => runners_cmd(&cfg, cmd).await,
 		Cmd::Panel(cmd) => panel::main(&args.config, cfg, cmd).await,
-		Cmd::Runner(_) => unreachable!(),
+		Cmd::Runner(_) | Cmd::DmarcReceive => unreachable!(),
 		Cmd::Backup { cmd: None } => backup_cmd(cfg).await,
 		Cmd::Backup { cmd: Some(cmd) } => {
 			let db = Db::open(&cfg.db_path())?;
