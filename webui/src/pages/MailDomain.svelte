@@ -38,6 +38,7 @@
 	import ListView from '@/components/win/ListView.svelte';
 	import MailboxDialog from '@/components/dialogs/MailboxDialog.svelte';
 	import DnsTable from '@/components/DnsTable.svelte';
+	import DmarcReports from '@/components/DmarcReports.svelte';
 	import ForwardDialog from '@/components/dialogs/ForwardDialog.svelte';
 	import SendOnlyDialog from '@/components/dialogs/SendOnlyDialog.svelte';
 	import SendOnlySettings from '@/components/SendOnlySettings.svelte';
@@ -338,6 +339,11 @@
 	{#key `${sendOnly.id}-${newPasswords}`}
 		<SendOnlySettings {sendOnly} />
 	{/key}
+{/if}
+
+{#if !domain.sendOnly}
+	<h4>DMARC reports</h4>
+	<DmarcReports domainId={domain.id} />
 {/if}
 
 <h4>DNS</h4>

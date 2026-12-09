@@ -157,7 +157,8 @@ fn parse<'a>(ident: &str, msg: &'a str) -> Option<Line<'a>> {
 	let to = rest.strip_prefix("to=<")?.split_once('>')?.0;
 	let address = field(rest, "orig_to=<").unwrap_or(to);
 	let kind = match field(rest, "status=")? {
-		"sent" if matches!(program, "lmtp" | "local" | "virtual") => {
+		// `pipe`: a DMARC report genco took
+		"sent" if matches!(program, "lmtp" | "local" | "virtual" | "pipe") => {
 			Kind::Received
 		}
 		"sent" => Kind::Forwarded,
@@ -577,11 +578,14 @@ pub fn domain_counts(
 		sum(&totals, address, std::iter::once(address), kinds)
 	};
 
+	// the DMARC reports genco took are no mail for the catch-all
+	let reports = crate::dmarc::address(&domain.name);
 	let known: HashSet<&str> = domain
 		.mailboxes
 		.iter()
 		.map(|b| b.address.as_str())
 		.chain(domain.forwards.iter().map(|f| f.address.as_str()))
+		.chain([reports.as_str()])
 		.collect();
 	// the rest of the domain's mail went to the catch-all
 	let at_domain = format!("@{}", domain.name);
