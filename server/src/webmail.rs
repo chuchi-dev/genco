@@ -6,6 +6,7 @@
 //! password with SnappyMail's change-password plugin, its genco driver
 //! asks genco (`/api/webmail/password`).
 
+use std::os::fd::AsRawFd as _;
 use std::path::{Path, PathBuf};
 
 use crate::render::{File, HEADER, server_blocks};
@@ -380,7 +381,7 @@ pub fn settings(panel_port: u16) -> std::io::Result<Vec<&'static str>> {
 		return Ok(vec![]);
 	}
 	let mut changed = vec![];
-	if own_configs(&dir.join("configs"))? {
+	if own_configs()? {
 		changed.push("webmail: its settings folder belongs to it again");
 	}
 	let plugin = Path::new(PLUGINS).join(PLUGIN).join("index.php").exists();
@@ -429,32 +430,65 @@ pub fn settings(panel_port: u16) -> std::io::Result<Vec<&'static str>> {
 
 /// Gives the settings folder and root's files in it to the webmail user:
 /// older versions wrote them as root, and the webmail can't add its
-/// plugin settings next to them. Never follows links.
-fn own_configs(dir: &Path) -> std::io::Result<bool> {
-	use std::os::unix::fs::{MetadataExt as _, lchown};
+/// plugin settings next to them. The folders above are the webmail's, so
+/// it walks down by handle and never follows a link.
+fn own_configs() -> std::io::Result<bool> {
+	use std::os::unix::fs::{MetadataExt as _, fchown};
 
-	let Ok(meta) = std::fs::symlink_metadata(dir) else {
+	let Ok(dir) = open_nofollow(None, DATA, libc::O_DIRECTORY)
+		.and_then(|d| open_nofollow(Some(&d), "_data_", libc::O_DIRECTORY))
+		.and_then(|d| open_nofollow(Some(&d), "_default_", libc::O_DIRECTORY))
+		.and_then(|d| open_nofollow(Some(&d), "configs", libc::O_DIRECTORY))
+	else {
 		return Ok(false);
 	};
-	if !meta.is_dir() {
-		return Ok(false);
-	}
 	let (uid, gid) = crate::apply::user_ids(USER)
 		.ok_or_else(|| std::io::Error::other("no webmail user"))?;
+
 	let mut changed = false;
-	if meta.uid() == 0 {
-		lchown(dir, Some(uid), Some(gid))?;
+	if dir.metadata()?.uid() == 0 {
+		fchown(&dir, Some(uid), Some(gid))?;
 		changed = true;
 	}
-	for entry in std::fs::read_dir(dir)? {
-		let path = entry?.path();
-		let meta = std::fs::symlink_metadata(&path)?;
-		if meta.is_file() && meta.uid() == 0 {
-			lchown(&path, Some(uid), Some(gid))?;
+
+	let list = format!("/proc/self/fd/{}", dir.as_raw_fd());
+	for entry in std::fs::read_dir(list)? {
+		let name = entry?.file_name();
+		let Some(name) = name.to_str() else { continue };
+		let Ok(file) = open_nofollow(Some(&dir), name, libc::O_NONBLOCK) else {
+			continue;
+		};
+		let meta = file.metadata()?;
+		if meta.is_file() && meta.uid() == 0 && meta.nlink() == 1 {
+			fchown(&file, Some(uid), Some(gid))?;
 			changed = true;
 		}
 	}
 	Ok(changed)
+}
+
+/// Opens `name` read only, in `dir` if given, failing on a link.
+fn open_nofollow(
+	dir: Option<&std::fs::File>,
+	name: &str,
+	flags: i32,
+) -> std::io::Result<std::fs::File> {
+	use std::os::fd::FromRawFd as _;
+
+	let name = std::ffi::CString::new(name)?;
+	let at = dir.map_or(libc::AT_FDCWD, |d| d.as_raw_fd());
+	let flags = flags
+		| libc::O_RDONLY
+		| libc::O_NOFOLLOW
+		| libc::O_CLOEXEC
+		| libc::O_NOCTTY;
+	// SAFETY: name is a valid C string and at an open folder or AT_FDCWD
+	let fd = unsafe { libc::openat(at, name.as_ptr(), flags) };
+	if fd < 0 {
+		return Err(std::io::Error::last_os_error());
+	}
+	// SAFETY: fd was just opened and nothing else owns it
+	Ok(unsafe { std::fs::File::from_raw_fd(fd) })
 }
 
 /// Writes a file only the webmail reads.
