@@ -234,6 +234,11 @@ terminal.
       checks the current password (5 wrong ones: a quarter of an hour),
       saves the new one, updates saved passwords of the address in the
       mailbox's group and applies mail before it answers
+- [x] DMARC reports (operator 2026-12-09): `dmarc-reports@<domain>` goes
+      to `genco dmarc-receive` (own user, limits, strict XML, checked
+      fields only), stored in the stats database, shown on the mail
+      domain's page; a notice when the domain's own mail fails, never
+      reporters' text in notices, webhooks or the agent
 - [ ] later: learn spam/ham from moves into and out of Junk (imapsieve),
       Sieve filters and vacation replies in the webmail (ManageSieve)
 

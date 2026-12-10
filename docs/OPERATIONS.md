@@ -269,6 +269,31 @@ addresses tried most (a domain keeps 200 of them per day, the rest count
 as `(others)@domain`);
 `genco mail stats [<domain>]` prints the same.
 
+DMARC reports: receivers of a domain's mail send a daily aggregate
+report (zipped XML) to the address in its DMARC record; the DNS table
+suggests `rua=mailto:dmarc-reports@<domain>` for every receiving mail
+domain. Postfix hands mail to that address (transport `genco-dmarc`
+in master.cf, at most two at a time) to `genco dmarc-receive`, which runs
+as the user `genco-dmarc`: it reads at most 5 MB, unpacks a zip, gzip or
+XML file to at most 10 MB, refuses a DTD and entities, reads only the
+aggregate report's fields (at most 2000 records) and checks each one
+(IP addresses, counts, dates, domain names, results), and writes them as
+JSON to `/var/spool/genco-dmarc` (at most 500 waiting). Everything else
+(forensic `ruf` reports, mail without a report) is dropped without a
+bounce. Every minute the server checks the JSON again and stores reports
+whose policy domain is one of its mail domains, a report once, at most
+100 per domain and day, for 180 days and 200000 records in all, in the
+stats database. The mail domain's page shows the last 30 days: sources
+with their reverse DNS, mails, DKIM and SPF passing, and who reported.
+Anyone can send to the address, so nothing a reporter wrote is kept but
+its org name cut down to letters, digits and `.,-&()`, shown only in
+that list. The admins and agents get a notice (kind `dmarc`, at most one
+per domain and day) when mail from this server fails, a sender that
+passed in the last 30 days fails, or at least 50 mails from other
+addresses fail and more than passed; it has only numbers, IP addresses
+and the domain's name. genco's agent never reads the reports. An address
+`dmarc-reports@` that was a mailbox or forward before stays one.
+
 Mail services follow the mail domains: without one, `genco apply` keeps
 Dovecot, Rspamd, Redis and postsrsd stopped and disabled (installed, they
 start with the first mail domain) and Postfix listens only on localhost
@@ -906,7 +931,8 @@ notices.
 
 `status` is `ok` or `attention`, `kind` is `report` (routines and
 alerts), `update`, `proposal` (the answer to a proposal, its rejection
-or expiry, with its id in `proposal`) or `test`, `url` opens the conversation in the panel.
+or expiry, with its id in `proposal`), `dmarc` (a mail domain's mail
+fails DMARC, see "DMARC reports") or `test`, `url` opens the conversation in the panel.
 Typical receivers are another agent that looks after several servers,
 or a small relay to a chat: Slack's or Teams' incoming webhooks expect
 their own JSON (`{"text": ...}`), so they need a few lines in between

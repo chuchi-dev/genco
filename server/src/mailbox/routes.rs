@@ -2,7 +2,7 @@
 
 use super::*;
 
-pub(super) fn domain_by_id(
+pub(crate) fn domain_by_id(
 	conn: &Connection,
 	id: i64,
 ) -> Result<(i64, String)> {
