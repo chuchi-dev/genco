@@ -380,6 +380,9 @@ pub fn settings(panel_port: u16) -> std::io::Result<Vec<&'static str>> {
 		return Ok(vec![]);
 	}
 	let mut changed = vec![];
+	if own_configs(&dir.join("configs"))? {
+		changed.push("webmail: its settings folder belongs to it again");
+	}
 	let plugin = Path::new(PLUGINS).join(PLUGIN).join("index.php").exists();
 
 	let path = dir.join("configs/application.ini");
@@ -420,6 +423,36 @@ pub fn settings(panel_port: u16) -> std::io::Result<Vec<&'static str>> {
 	if old != config {
 		write_private(&path, &config)?;
 		changed.push("webmail: password change settings");
+	}
+	Ok(changed)
+}
+
+/// Gives the settings folder and root's files in it to the webmail user:
+/// older versions wrote them as root, and the webmail can't add its
+/// plugin settings next to them. Never follows links.
+fn own_configs(dir: &Path) -> std::io::Result<bool> {
+	use std::os::unix::fs::{MetadataExt as _, lchown};
+
+	let Ok(meta) = std::fs::symlink_metadata(dir) else {
+		return Ok(false);
+	};
+	if !meta.is_dir() {
+		return Ok(false);
+	}
+	let (uid, gid) = crate::apply::user_ids(USER)
+		.ok_or_else(|| std::io::Error::other("no webmail user"))?;
+	let mut changed = false;
+	if meta.uid() == 0 {
+		lchown(dir, Some(uid), Some(gid))?;
+		changed = true;
+	}
+	for entry in std::fs::read_dir(dir)? {
+		let path = entry?.path();
+		let meta = std::fs::symlink_metadata(&path)?;
+		if meta.is_file() && meta.uid() == 0 {
+			lchown(&path, Some(uid), Some(gid))?;
+			changed = true;
+		}
 	}
 	Ok(changed)
 }

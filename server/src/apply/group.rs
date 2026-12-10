@@ -161,7 +161,7 @@ pub(super) async fn start_unit(r: &mut Report, unit: &str, restart: bool) {
 }
 
 /// uid and gid of a user from /etc/passwd
-pub(super) fn user_ids(user: &str) -> Option<(u32, u32)> {
+pub(crate) fn user_ids(user: &str) -> Option<(u32, u32)> {
 	let passwd = std::fs::read_to_string("/etc/passwd").ok()?;
 	passwd.lines().find_map(|line| {
 		let cols: Vec<&str> = line.split(':').collect();
