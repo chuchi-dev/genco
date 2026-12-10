@@ -7,6 +7,8 @@ mod mail;
 mod memory;
 mod system;
 
+pub(crate) use group::user_ids;
+
 use std::collections::HashSet;
 use std::os::unix::fs::chown;
 use std::path::{Path, PathBuf};
