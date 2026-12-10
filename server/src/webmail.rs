@@ -367,7 +367,7 @@ const DOMAINS: [&str; 3] = ["_data_", "_default_", "domains"];
 pub fn prepare() -> std::io::Result<Vec<&'static str>> {
 	let (uid, gid) = crate::apply::user_ids(USER)
 		.ok_or_else(|| std::io::Error::other("no webmail user"))?;
-	let dir = own_dirs(Path::new(DATA), &DOMAINS, uid, gid)?;
+	let dir = own_dirs(DATA, &DOMAINS, uid, gid)?;
 	let path = DOMAINS.iter().fold(PathBuf::from(DATA), |p, d| p.join(d));
 
 	let mut changed = vec![];
@@ -384,20 +384,17 @@ pub fn prepare() -> std::io::Result<Vec<&'static str>> {
 	Ok(changed)
 }
 
-/// Makes the folders `parts` below `root` where missing and gives them to
-/// `uid`, only it may enter; the last one. Fails on a link anywhere on
-/// the way.
+/// Makes `root` and the folders `parts` below it where missing and gives
+/// them to `uid`, mode 700. Returns the last one, opened; fails on a link
+/// anywhere on the way.
 fn own_dirs(
-	root: &Path,
+	root: &str,
 	parts: &[&str],
 	uid: u32,
 	gid: u32,
 ) -> std::io::Result<std::fs::File> {
 	use std::os::unix::fs::{PermissionsExt as _, fchown};
 
-	let root = root
-		.to_str()
-		.ok_or_else(|| std::io::Error::other("no UTF-8 path"))?;
 	let own = |dir: std::fs::File| {
 		fchown(&dir, Some(uid), Some(gid))?;
 		dir.set_permissions(std::fs::Permissions::from_mode(0o700))?;
@@ -428,16 +425,26 @@ fn make_dir(
 	open_nofollow(dir, name, libc::O_DIRECTORY)
 }
 
-/// A regular file `name` in `dir`, not through a link.
+/// Opens the folders `parts` below `root`, failing on a link.
+fn open_dirs(root: &str, parts: &[&str]) -> std::io::Result<std::fs::File> {
+	parts
+		.iter()
+		.try_fold(open_nofollow(None, root, libc::O_DIRECTORY)?, |d, name| {
+			open_nofollow(Some(&d), name, libc::O_DIRECTORY)
+		})
+}
+
+/// A regular file `name` in `dir`, not through a link, up to 64 KiB: the
+/// webmail could make it huge.
 fn read_nofollow(dir: &std::fs::File, name: &str) -> Option<String> {
 	use std::io::Read as _;
 
-	let mut file = open_nofollow(Some(dir), name, libc::O_NONBLOCK).ok()?;
+	let file = open_nofollow(Some(dir), name, libc::O_NONBLOCK).ok()?;
 	if !file.metadata().ok()?.is_file() {
 		return None;
 	}
 	let mut text = String::new();
-	file.read_to_string(&mut text).ok()?;
+	file.take(64 * 1024).read_to_string(&mut text).ok()?;
 	Some(text)
 }
 
@@ -508,11 +515,7 @@ pub fn settings(panel_port: u16) -> std::io::Result<Vec<&'static str>> {
 fn own_configs() -> std::io::Result<bool> {
 	use std::os::unix::fs::{MetadataExt as _, fchown};
 
-	let Ok(dir) = open_nofollow(None, DATA, libc::O_DIRECTORY)
-		.and_then(|d| open_nofollow(Some(&d), "_data_", libc::O_DIRECTORY))
-		.and_then(|d| open_nofollow(Some(&d), "_default_", libc::O_DIRECTORY))
-		.and_then(|d| open_nofollow(Some(&d), "configs", libc::O_DIRECTORY))
-	else {
+	let Ok(dir) = open_dirs(DATA, &["_data_", "_default_", "configs"]) else {
 		return Ok(false);
 	};
 	let (uid, gid) = crate::apply::user_ids(USER)
@@ -568,8 +571,8 @@ fn open_nofollow(
 /// before.
 fn write_private(path: &Path, content: &str) -> std::io::Result<()> {
 	as_webmail(
-		"umask 077 && mkdir -p \"${1%/*}\" && cat > \"$1.new\" \
-		&& mv -f \"$1.new\" \"$1\"",
+		"umask 077 && mkdir -p \"${1%/*}\" && rm -f \"$1.new\" \
+		&& cat > \"$1.new\" && mv -f \"$1.new\" \"$1\"",
 		&[path],
 		content,
 	)
@@ -662,19 +665,14 @@ fn set_ini(ini: &mut String, section: &str, key: &str, value: &str) {
 /// for other servers: only genco's files stay. The folder is the
 /// webmail's, so root removes by handle and never follows a link.
 pub fn remove_other_domains() -> Vec<PathBuf> {
-	remove_others(Path::new(DATA))
+	remove_others(DATA)
 }
 
-fn remove_others(root: &Path) -> Vec<PathBuf> {
-	let Some(dir) = root.to_str().and_then(|root| {
-		DOMAINS.iter().try_fold(
-			open_nofollow(None, root, libc::O_DIRECTORY).ok()?,
-			|d, name| open_nofollow(Some(&d), name, libc::O_DIRECTORY).ok(),
-		)
-	}) else {
+fn remove_others(root: &str) -> Vec<PathBuf> {
+	let Ok(dir) = open_dirs(root, &DOMAINS) else {
 		return vec![];
 	};
-	let path = DOMAINS.iter().fold(root.to_path_buf(), |p, d| p.join(d));
+	let path = DOMAINS.iter().fold(PathBuf::from(root), |p, d| p.join(d));
 	let list = format!("/proc/self/fd/{}", dir.as_raw_fd());
 	let mut removed = vec![];
 	for entry in std::fs::read_dir(list).into_iter().flatten().flatten() {
@@ -795,9 +793,9 @@ mod tests {
 		let dir = test_dir("make");
 		let root = dir.join("data");
 		let (uid, gid) = me();
-		own_dirs(&root, &DOMAINS, uid, gid).unwrap();
+		own_dirs(root.to_str().unwrap(), &DOMAINS, uid, gid).unwrap();
 		// once more over the existing ones
-		own_dirs(&root, &DOMAINS, uid, gid).unwrap();
+		own_dirs(root.to_str().unwrap(), &DOMAINS, uid, gid).unwrap();
 		let mut path = root.clone();
 		for name in [""].into_iter().chain(DOMAINS) {
 			path = path.join(name);
@@ -828,7 +826,9 @@ mod tests {
 			std::os::unix::fs::symlink(&target, parent.join(DOMAINS[at]))
 				.unwrap();
 
-			assert!(own_dirs(&root, &DOMAINS, uid, gid).is_err());
+			assert!(
+				own_dirs(root.to_str().unwrap(), &DOMAINS, uid, gid).is_err()
+			);
 			let mode = std::fs::metadata(&target).unwrap().permissions().mode();
 			assert_eq!(mode & 0o777, 0o755);
 			assert_eq!(std::fs::read_dir(&target).unwrap().count(), 0);
@@ -842,7 +842,10 @@ mod tests {
 		std::fs::create_dir(dir.join("etc")).unwrap();
 		std::os::unix::fs::symlink(dir.join("etc"), dir.join("data")).unwrap();
 		let (uid, gid) = me();
-		assert!(own_dirs(&dir.join("data"), &DOMAINS, uid, gid).is_err());
+		assert!(
+			own_dirs(dir.join("data").to_str().unwrap(), &DOMAINS, uid, gid)
+				.is_err()
+		);
 		std::fs::remove_dir_all(&dir).unwrap();
 	}
 
@@ -855,7 +858,10 @@ mod tests {
 		for name in ["default.json", "disabled", "gmail.json"] {
 			std::fs::write(domains.join(name), "").unwrap();
 		}
-		assert_eq!(remove_others(&root), vec![domains.join("gmail.json")]);
+		assert_eq!(
+			remove_others(root.to_str().unwrap()),
+			vec![domains.join("gmail.json")]
+		);
 		assert!(domains.join("default.json").exists());
 		assert!(domains.join("disabled").exists());
 
@@ -865,7 +871,7 @@ mod tests {
 		std::fs::write(etc.join("shadow"), "").unwrap();
 		std::fs::remove_dir_all(&domains).unwrap();
 		std::os::unix::fs::symlink(&etc, &domains).unwrap();
-		assert!(remove_others(&root).is_empty());
+		assert!(remove_others(root.to_str().unwrap()).is_empty());
 		assert!(etc.join("shadow").exists());
 		std::fs::remove_dir_all(&dir).unwrap();
 	}
