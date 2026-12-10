@@ -337,7 +337,6 @@ pub fn files(host: &str, cert: bool) -> Vec<File> {
 	if !installed() {
 		return vec![];
 	}
-	let domains = PathBuf::from(DATA).join("_data_/_default_/domains");
 	vec![
 		File {
 			path: POOL.into(),
@@ -354,18 +353,99 @@ pub fn files(host: &str, cert: bool) -> Vec<File> {
 			content: site(host, cert),
 			private_to: None,
 		},
-		File {
-			path: domains.join("default.json"),
-			content: domain_json(),
-			private_to: Some(USER.into()),
-		},
-		// SnappyMail copies its sample domains (gmail, …) without it
-		File {
-			path: domains.join("disabled"),
-			content: String::new(),
-			private_to: Some(USER.into()),
-		},
 	]
+}
+
+/// The folders from the data folder down to the domain settings.
+const DOMAINS: [&str; 3] = ["_data_", "_default_", "domains"];
+
+/// The webmail's folders down to its domain settings, made and handed to
+/// it, and the domain setting for every login. The folders are the
+/// webmail's, so root walks down by handle and never follows a link the
+/// webmail put there; the settings are written as the webmail. What
+/// changed.
+pub fn prepare() -> std::io::Result<Vec<&'static str>> {
+	let (uid, gid) = crate::apply::user_ids(USER)
+		.ok_or_else(|| std::io::Error::other("no webmail user"))?;
+	let dir = own_dirs(DATA, &DOMAINS, uid, gid)?;
+	let path = DOMAINS.iter().fold(PathBuf::from(DATA), |p, d| p.join(d));
+
+	let mut changed = vec![];
+	for (name, content, what) in [
+		("default.json", domain_json(), "webmail: domain settings"),
+		// SnappyMail copies its sample domains (gmail, …) without it
+		("disabled", String::new(), "webmail: no sample domains"),
+	] {
+		if read_nofollow(&dir, name).as_deref() != Some(content.as_str()) {
+			write_private(&path.join(name), &content)?;
+			changed.push(what);
+		}
+	}
+	Ok(changed)
+}
+
+/// Makes `root` and the folders `parts` below it where missing and gives
+/// them to `uid`, mode 700. Returns the last one, opened; fails on a link
+/// anywhere on the way.
+fn own_dirs(
+	root: &str,
+	parts: &[&str],
+	uid: u32,
+	gid: u32,
+) -> std::io::Result<std::fs::File> {
+	use std::os::unix::fs::{PermissionsExt as _, fchown};
+
+	let own = |dir: std::fs::File| {
+		fchown(&dir, Some(uid), Some(gid))?;
+		dir.set_permissions(std::fs::Permissions::from_mode(0o700))?;
+		Ok::<_, std::io::Error>(dir)
+	};
+	let mut dir = own(make_dir(None, root)?)?;
+	for name in parts {
+		dir = own(make_dir(Some(&dir), name)?)?;
+	}
+	Ok(dir)
+}
+
+/// Opens the folder `name`, in `dir` if given, after making it if it's
+/// missing; fails on a link.
+fn make_dir(
+	dir: Option<&std::fs::File>,
+	name: &str,
+) -> std::io::Result<std::fs::File> {
+	let c = std::ffi::CString::new(name)?;
+	let at = dir.map_or(libc::AT_FDCWD, |d| d.as_raw_fd());
+	// SAFETY: c is a valid C string and at an open folder or AT_FDCWD
+	if unsafe { libc::mkdirat(at, c.as_ptr(), 0o700) } < 0 {
+		let e = std::io::Error::last_os_error();
+		if e.kind() != std::io::ErrorKind::AlreadyExists {
+			return Err(e);
+		}
+	}
+	open_nofollow(dir, name, libc::O_DIRECTORY)
+}
+
+/// Opens the folders `parts` below `root`, failing on a link.
+fn open_dirs(root: &str, parts: &[&str]) -> std::io::Result<std::fs::File> {
+	parts
+		.iter()
+		.try_fold(open_nofollow(None, root, libc::O_DIRECTORY)?, |d, name| {
+			open_nofollow(Some(&d), name, libc::O_DIRECTORY)
+		})
+}
+
+/// A regular file `name` in `dir`, not through a link, up to 64 KiB: the
+/// webmail could make it huge.
+fn read_nofollow(dir: &std::fs::File, name: &str) -> Option<String> {
+	use std::io::Read as _;
+
+	let file = open_nofollow(Some(dir), name, libc::O_NONBLOCK).ok()?;
+	if !file.metadata().ok()?.is_file() {
+		return None;
+	}
+	let mut text = String::new();
+	file.take(64 * 1024).read_to_string(&mut text).ok()?;
+	Some(text)
 }
 
 const DEFAULT: &str = "_data_/_default_";
@@ -435,11 +515,7 @@ pub fn settings(panel_port: u16) -> std::io::Result<Vec<&'static str>> {
 fn own_configs() -> std::io::Result<bool> {
 	use std::os::unix::fs::{MetadataExt as _, fchown};
 
-	let Ok(dir) = open_nofollow(None, DATA, libc::O_DIRECTORY)
-		.and_then(|d| open_nofollow(Some(&d), "_data_", libc::O_DIRECTORY))
-		.and_then(|d| open_nofollow(Some(&d), "_default_", libc::O_DIRECTORY))
-		.and_then(|d| open_nofollow(Some(&d), "configs", libc::O_DIRECTORY))
-	else {
+	let Ok(dir) = open_dirs(DATA, &["_data_", "_default_", "configs"]) else {
 		return Ok(false);
 	};
 	let (uid, gid) = crate::apply::user_ids(USER)
@@ -491,10 +567,12 @@ fn open_nofollow(
 	Ok(unsafe { std::fs::File::from_raw_fd(fd) })
 }
 
-/// Writes a file only the webmail reads.
+/// Writes a file only the webmail reads, in place of one root wrote
+/// before.
 fn write_private(path: &Path, content: &str) -> std::io::Result<()> {
 	as_webmail(
-		"umask 077 && mkdir -p \"${1%/*}\" && cat > \"$1\"",
+		"umask 077 && mkdir -p \"${1%/*}\" && rm -f \"$1.new\" \
+		&& cat > \"$1.new\" && mv -f \"$1.new\" \"$1\"",
 		&[path],
 		content,
 	)
@@ -584,17 +662,30 @@ fn set_ini(ini: &mut String, section: &str, key: &str, value: &str) {
 }
 
 /// SnappyMail's sample domains (gmail, hotmail) would let anyone use it
-/// for other servers: only genco's files stay.
+/// for other servers: only genco's files stay. The folder is the
+/// webmail's, so root removes by handle and never follows a link.
 pub fn remove_other_domains() -> Vec<PathBuf> {
-	let dir = PathBuf::from(DATA).join("_data_/_default_/domains");
+	remove_others(DATA)
+}
+
+fn remove_others(root: &str) -> Vec<PathBuf> {
+	let Ok(dir) = open_dirs(root, &DOMAINS) else {
+		return vec![];
+	};
+	let path = DOMAINS.iter().fold(PathBuf::from(root), |p, d| p.join(d));
+	let list = format!("/proc/self/fd/{}", dir.as_raw_fd());
 	let mut removed = vec![];
-	for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
-		let path = entry.path();
-		let ours = path
-			.file_name()
-			.is_some_and(|n| n == "default.json" || n == "disabled");
-		if !ours && std::fs::remove_file(&path).is_ok() {
-			removed.push(path);
+	for entry in std::fs::read_dir(list).into_iter().flatten().flatten() {
+		let name = entry.file_name();
+		if name == "default.json" || name == "disabled" {
+			continue;
+		}
+		let Ok(c) = std::ffi::CString::new(name.as_encoded_bytes()) else {
+			continue;
+		};
+		// SAFETY: c is a valid C string and dir an open folder
+		if unsafe { libc::unlinkat(dir.as_raw_fd(), c.as_ptr(), 0) } == 0 {
+			removed.push(path.join(name));
 		}
 	}
 	removed
@@ -680,5 +771,122 @@ mod tests {
 		let s = site("mail.x.ch", false);
 		assert!(!s.contains("fastcgi_pass"));
 		assert!(site("mail.x.ch", true).contains("fastcgi_pass"));
+	}
+
+	fn test_dir(name: &str) -> PathBuf {
+		let dir = std::env::temp_dir()
+			.join(format!("genco-webmail-{name}-{}", std::process::id()));
+		let _ = std::fs::remove_dir_all(&dir);
+		std::fs::create_dir_all(&dir).unwrap();
+		dir
+	}
+
+	fn me() -> (u32, u32) {
+		// SAFETY: plain getters
+		unsafe { (libc::getuid(), libc::getgid()) }
+	}
+
+	#[test]
+	fn missing_folders_are_made_private() {
+		use std::os::unix::fs::PermissionsExt as _;
+
+		let dir = test_dir("make");
+		let root = dir.join("data");
+		let (uid, gid) = me();
+		own_dirs(root.to_str().unwrap(), &DOMAINS, uid, gid).unwrap();
+		// once more over the existing ones
+		own_dirs(root.to_str().unwrap(), &DOMAINS, uid, gid).unwrap();
+		let mut path = root.clone();
+		for name in [""].into_iter().chain(DOMAINS) {
+			path = path.join(name);
+			let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+			assert_eq!(mode & 0o777, 0o700, "{}", path.display());
+		}
+		std::fs::remove_dir_all(&dir).unwrap();
+	}
+
+	#[test]
+	fn a_link_on_the_way_is_refused() {
+		use std::os::unix::fs::PermissionsExt as _;
+
+		let (uid, gid) = me();
+		for at in 0..DOMAINS.len() {
+			let dir = test_dir(&format!("link{at}"));
+			let target = dir.join("etc");
+			std::fs::create_dir(&target).unwrap();
+			std::fs::set_permissions(
+				&target,
+				std::fs::Permissions::from_mode(0o755),
+			)
+			.unwrap();
+			let root = dir.join("data");
+			let parent =
+				DOMAINS[..at].iter().fold(root.clone(), |p, d| p.join(d));
+			std::fs::create_dir_all(&parent).unwrap();
+			std::os::unix::fs::symlink(&target, parent.join(DOMAINS[at]))
+				.unwrap();
+
+			assert!(
+				own_dirs(root.to_str().unwrap(), &DOMAINS, uid, gid).is_err()
+			);
+			let mode = std::fs::metadata(&target).unwrap().permissions().mode();
+			assert_eq!(mode & 0o777, 0o755);
+			assert_eq!(std::fs::read_dir(&target).unwrap().count(), 0);
+			std::fs::remove_dir_all(&dir).unwrap();
+		}
+	}
+
+	#[test]
+	fn the_data_folder_itself_may_not_be_a_link() {
+		let dir = test_dir("rootlink");
+		std::fs::create_dir(dir.join("etc")).unwrap();
+		std::os::unix::fs::symlink(dir.join("etc"), dir.join("data")).unwrap();
+		let (uid, gid) = me();
+		assert!(
+			own_dirs(dir.join("data").to_str().unwrap(), &DOMAINS, uid, gid)
+				.is_err()
+		);
+		std::fs::remove_dir_all(&dir).unwrap();
+	}
+
+	#[test]
+	fn only_other_domains_are_removed_and_never_through_a_link() {
+		let dir = test_dir("remove");
+		let root = dir.join("data");
+		let domains = DOMAINS.iter().fold(root.clone(), |p, d| p.join(d));
+		std::fs::create_dir_all(&domains).unwrap();
+		for name in ["default.json", "disabled", "gmail.json"] {
+			std::fs::write(domains.join(name), "").unwrap();
+		}
+		assert_eq!(
+			remove_others(root.to_str().unwrap()),
+			vec![domains.join("gmail.json")]
+		);
+		assert!(domains.join("default.json").exists());
+		assert!(domains.join("disabled").exists());
+
+		// the folder swapped for a link to a folder of the system
+		let etc = dir.join("etc");
+		std::fs::create_dir(&etc).unwrap();
+		std::fs::write(etc.join("shadow"), "").unwrap();
+		std::fs::remove_dir_all(&domains).unwrap();
+		std::os::unix::fs::symlink(&etc, &domains).unwrap();
+		assert!(remove_others(root.to_str().unwrap()).is_empty());
+		assert!(etc.join("shadow").exists());
+		std::fs::remove_dir_all(&dir).unwrap();
+	}
+
+	#[test]
+	fn settings_are_read_only_from_files_not_links() {
+		let dir = test_dir("read");
+		std::fs::write(dir.join("real"), "x").unwrap();
+		std::os::unix::fs::symlink(dir.join("real"), dir.join("link")).unwrap();
+		let handle =
+			open_nofollow(None, dir.to_str().unwrap(), libc::O_DIRECTORY)
+				.unwrap();
+		assert_eq!(read_nofollow(&handle, "real").as_deref(), Some("x"));
+		assert_eq!(read_nofollow(&handle, "link"), None);
+		assert_eq!(read_nofollow(&handle, "missing"), None);
+		std::fs::remove_dir_all(&dir).unwrap();
 	}
 }
