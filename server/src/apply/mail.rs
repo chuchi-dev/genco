@@ -205,20 +205,9 @@ pub(super) async fn prepare_mail(r: &mut Report, groups: &[Group]) {
 		// nginx talks to its PHP socket
 		r.run(&["usermod", "-aG", webmail::USER, "www-data"]).await;
 	}
-	let Some((uid, gid)) = user_ids(webmail::USER) else {
-		return;
-	};
-	let domains = Path::new(webmail::DATA).join("_data_/_default_/domains");
-	for dir in domains
-		.ancestors()
-		.take_while(|d| d.starts_with(webmail::DATA))
-	{
-		let made = std::fs::create_dir_all(dir)
-			.and_then(|()| chown(dir, Some(uid), Some(gid)))
-			.and_then(|()| set_mode(dir, 0o700));
-		if let Err(e) = made {
-			r.error(format!("{}: {e}", dir.display()));
-		}
+	match webmail::prepare() {
+		Ok(changed) => changed.into_iter().for_each(|c| r.info(c)),
+		Err(e) => r.error(format!("webmail folders: {e}")),
 	}
 }
 
