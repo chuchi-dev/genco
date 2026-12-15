@@ -86,7 +86,7 @@
 		Last remote copy: {settings.state.lastOk
 			? formatTime(settings.state.lastOk)
 			: 'never'}{settings.state.size !== null
-			? ', ' + formatBytes(settings.state.size) + ' in the bucket'
+			? ', ' + formatBytes(settings.state.size) + ' on the remote'
 			: ''}{settings.state.lastErrorAt
 			? '; the last one failed: ' + settings.state.lastError
 			: ''}

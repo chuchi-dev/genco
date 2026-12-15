@@ -1,8 +1,9 @@
 //! A copy of the backups off the server: after each full backup its new
-//! snapshots go with `restic copy` into a repository at Backblaze B2 or an
-//! S3-compatible storage, which keeps its own, longer history. Key and
-//! repository password are sealed with the secrets key, the API only says
-//! whether they are set, and restic gets them through its environment.
+//! snapshots go with `restic copy` into a repository at Backblaze B2, an
+//! S3-compatible storage or an SFTP login (a storage box), which keeps its
+//! own, longer history. Key and repository password are sealed with the
+//! secrets key, the API only says whether they are set, and restic gets
+//! them through its environment.
 //! Where the copy goes decides where all data goes: the panel asks for the
 //! step-up (the 2FA code, or the password), the agent's changes wait for
 //! an admin's confirmation (actions.rs), and every change or stop is sent
@@ -41,6 +42,9 @@ const SIZE_EVERY: i64 = 7 * DAY;
 /// a problem when no copy worked for this long
 const OLD_AFTER: i64 = 2 * DAY;
 const CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+/// in the data dir: the SFTP hosts' keys, trusted on first use, a changed
+/// one fails
+const KNOWN_HOSTS: &str = "remote-known-hosts";
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Keep {
@@ -63,15 +67,15 @@ impl Default for Keep {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Stored {
-	/// b2 or s3
+	/// b2, s3 or sftp
 	provider: String,
 	bucket: String,
-	/// inside the bucket, without slashes around it
+	/// inside the bucket (sftp: the login's home), without slashes around it
 	path: String,
-	/// s3 only
+	/// s3: the URL, sftp: host or host:port
 	endpoint: String,
 	region: String,
-	/// B2's keyID or the S3 access key
+	/// B2's keyID, the S3 access key or the SFTP user
 	key_id: String,
 	keep: Keep,
 	/// KiB/s
@@ -130,7 +134,7 @@ pub struct RemoteState {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Settings {
-	/// off, b2 or s3
+	/// off, b2, s3 or sftp
 	pub provider: String,
 	#[serde(default)]
 	pub bucket: String,
@@ -161,6 +165,7 @@ pub struct Opened {
 	stored: Stored,
 	secret: String,
 	password: String,
+	known_hosts: PathBuf,
 }
 
 fn stored(conn: &Connection) -> Option<Stored> {
@@ -187,22 +192,38 @@ struct Off {
 }
 
 /// The remote with its secrets, an error when there is none.
-pub fn required(db: &Db) -> Result<Opened> {
-	open(&db.conn(), crate::secrets::key_file())?
+pub fn required(db: &Db, data_dir: &Path) -> Result<Opened> {
+	open(&db.conn(), crate::secrets::key_file(), data_dir)?
 		.ok_or_else(|| Error::Invalid("no remote backup is set up".into()))
 }
 
 /// The remote with its secrets, `None` when there is none.
-pub fn open(conn: &Connection, key_file: &Path) -> Result<Option<Opened>> {
+pub fn open(
+	conn: &Connection,
+	key_file: &Path,
+	data_dir: &Path,
+) -> Result<Option<Opened>> {
 	let Some(stored) = stored(conn) else {
 		return Ok(None);
 	};
 	let secret = crate::secrets::open_with(key_file, &stored.secret)?;
 	let password = crate::secrets::open_with(key_file, &stored.password)?;
+
+	// it goes into ssh's command, which restic splits at spaces and commas
+	let known_hosts = data_dir.join(KNOWN_HOSTS);
+	let path = known_hosts.to_string_lossy();
+	if stored.provider == "sftp" && !plain(&path, "/._-") {
+		return Err(Error::Invalid(format!(
+			"{path}: the data dir of an SFTP remote may only have letters, \
+			digits and /._-"
+		)));
+	}
+
 	Ok(Some(Opened {
 		stored,
 		secret,
 		password,
+		known_hosts,
 	}))
 }
 
@@ -217,13 +238,29 @@ pub fn default_path(cfg: &Config) -> String {
 }
 
 fn repository(s: &Stored) -> String {
-	url(&s.provider, &s.endpoint, &s.bucket, &s.path)
+	url(&s.provider, &s.endpoint, &s.bucket, &s.path, &s.key_id)
 }
 
-fn url(provider: &str, endpoint: &str, bucket: &str, path: &str) -> String {
+fn url(
+	provider: &str,
+	endpoint: &str,
+	bucket: &str,
+	path: &str,
+	key_id: &str,
+) -> String {
 	match provider {
 		"b2" => format!("b2:{bucket}:{path}"),
+		// one slash: relative to the login's home
+		"sftp" => format!("sftp://{key_id}@{endpoint}/{path}"),
 		_ => format!("s3:{}/{bucket}/{path}", endpoint.trim_end_matches('/')),
+	}
+}
+
+/// What the key ID is called.
+fn key_label(provider: &str) -> &'static str {
+	match provider {
+		"sftp" => "user",
+		_ => "key ID",
 	}
 }
 
@@ -239,6 +276,8 @@ fn env(o: &Opened) -> Vec<(&'static str, String)> {
 			env.push(("B2_ACCOUNT_ID", s.key_id.clone()));
 			env.push(("B2_ACCOUNT_KEY", o.secret.clone()));
 		}
+		// for sshpass, never in the arguments
+		"sftp" => env.push(("SSHPASS", o.secret.clone())),
 		_ => {
 			env.push(("AWS_ACCESS_KEY_ID", s.key_id.clone()));
 			env.push(("AWS_SECRET_ACCESS_KEY", o.secret.clone()));
@@ -250,12 +289,45 @@ fn env(o: &Opened) -> Vec<(&'static str, String)> {
 	env
 }
 
-/// The upload limit, a global flag of every restic command.
-fn limit_args(s: &Stored) -> Vec<String> {
-	match s.limit_upload {
-		Some(kib) => vec!["--limit-upload".into(), kib.to_string()],
-		None => vec![],
+/// An SFTP endpoint's host and port.
+fn host_port(endpoint: &str) -> (&str, Option<&str>) {
+	match endpoint.split_once(':') {
+		Some((host, port)) => (host, Some(port)),
+		None => (endpoint, None),
 	}
+}
+
+/// The global flags of every restic command on the remote: the upload
+/// limit, and for sftp how to connect.
+fn global_args(s: &Stored, known_hosts: &Path) -> Vec<String> {
+	let mut args = vec![];
+	if let Some(kib) = s.limit_upload {
+		args.extend(["--limit-upload".into(), kib.to_string()]);
+	}
+	if s.provider == "sftp" {
+		args.extend([
+			"-o".into(),
+			format!("sftp.command={}", ssh(s, known_hosts)),
+		]);
+	}
+	args
+}
+
+/// ssh with the password from sshpass's SSHPASS; with it restic adds
+/// neither host nor subsystem. No ssh config: a Host block there must not
+/// send the login elsewhere.
+fn ssh(s: &Stored, known_hosts: &Path) -> String {
+	let (host, port) = host_port(&s.endpoint);
+	let port = port.map(|p| format!(" -p {p}")).unwrap_or_default();
+	format!(
+		"sshpass -e ssh{port} -F none -o StrictHostKeyChecking=accept-new \
+		-o UserKnownHostsFile={} -o PubkeyAuthentication=no \
+		-o PasswordAuthentication=yes \
+		-o BatchMode=no -o ConnectTimeout=30 -o ServerAliveInterval=60 \
+		{}@{host} -s sftp",
+		known_hosts.display(),
+		s.key_id
+	)
 }
 
 /// How many snapshots the remote keeps, per group and kind.
@@ -284,11 +356,15 @@ impl Opened {
 			.stdin(Stdio::null());
 	}
 
+	fn global_args(&self) -> Vec<String> {
+		global_args(&self.stored, &self.known_hosts)
+	}
+
 	/// restic on the remote repository.
 	pub fn restic(&self) -> Command {
 		let mut cmd = Command::new("restic");
 		self.setup(&mut cmd);
-		cmd.args(limit_args(&self.stored));
+		cmd.args(self.global_args());
 		cmd
 	}
 
@@ -380,7 +456,7 @@ impl Opened {
 		let mut cmd = Command::new("sh");
 		cmd.args(["-c", r#"exec restic "$@" 2>&1"#, "sh"]);
 		self.setup(&mut cmd);
-		cmd.args(limit_args(&self.stored)).args(args);
+		cmd.args(self.global_args()).args(args);
 		log.run(cmd)
 			.await
 			.map_err(|e| format!("restic {}: {e}", args[0]))
@@ -394,8 +470,8 @@ async fn within<T>(
 ) -> std::result::Result<T, String> {
 	tokio::time::timeout(limit, run).await.map_err(|_| {
 		format!(
-			"no answer from {location} in {} seconds: does the bucket exist, \
-			is the key allowed to use it?",
+			"no answer from {location} in {} seconds: does the bucket or \
+			host exist, may the key or login use it?",
 			limit.as_secs()
 		)
 	})
@@ -443,8 +519,8 @@ fn forget_args(keep: &Keep) -> Vec<String> {
 /// After a good full backup: its new snapshots to the remote, then the
 /// remote's old ones removed. A failure goes into the log and the
 /// remote's state (a problem of its own), the local backup stays done.
-pub async fn copy(db: &Db, log: &mut Log) {
-	let opened = open(&db.conn(), crate::secrets::key_file());
+pub async fn copy(db: &Db, data_dir: &Path, log: &mut Log) {
+	let opened = open(&db.conn(), crate::secrets::key_file(), data_dir);
 	let opened = match opened {
 		Ok(Some(o)) => o,
 		Ok(None) => return,
@@ -587,9 +663,31 @@ fn check(mut s: Settings, default_path: &str) -> Result<Settings> {
 				return invalid("the region is a name like eu-central-1");
 			}
 		}
-		_ => return invalid("the provider is b2, s3 or off"),
+		"sftp" => {
+			s.bucket.clear();
+			s.region.clear();
+			// both go into ssh's arguments, neither may look like an option
+			let (host, port) = host_port(&s.endpoint);
+			let host_ok = plain(host, ".-") && !host.starts_with(['-', '.']);
+			let port_ok = |p: &str| {
+				p.chars().all(|c| c.is_ascii_digit())
+					&& p.parse::<u16>().is_ok_and(|p| p > 0)
+			};
+			if !host_ok || port.is_some_and(|p| !port_ok(p)) {
+				return invalid(
+					"the host is a name like example.com or with \
+					the port example.com:23",
+				);
+			}
+			if !plain(&s.key_id, "._-") || s.key_id.starts_with(['-', '.']) {
+				return invalid("the user is a name like u123456");
+			}
+		}
+		_ => return invalid("the provider is b2, s3, sftp or off"),
 	}
-	if s.bucket.len() < 3 || s.bucket.len() > 63 || !plain(&s.bucket, ".-") {
+	let bucket_ok =
+		s.bucket.len() >= 3 && s.bucket.len() <= 63 && plain(&s.bucket, ".-");
+	if s.provider != "sftp" && !bucket_ok {
 		return invalid(
 			"the bucket is a name of 3 to 63 letters, digits, - and .",
 		);
@@ -602,7 +700,12 @@ fn check(mut s: Settings, default_path: &str) -> Result<Settings> {
 	if s.key_id.is_empty() || !one_word(&s.key_id) {
 		return invalid("the key ID is missing");
 	}
-	if !one_word(&s.secret) || s.repo_password.chars().any(char::is_control) {
+	// an SFTP password is a login's, it may have spaces
+	let secret_ok = match s.provider.as_str() {
+		"sftp" => !s.secret.chars().any(char::is_control),
+		_ => one_word(&s.secret),
+	};
+	if !secret_ok || s.repo_password.chars().any(char::is_control) {
 		return invalid("the key and password have no spaces or line breaks");
 	}
 	let k = s.keep;
@@ -618,8 +721,8 @@ fn check(mut s: Settings, default_path: &str) -> Result<Settings> {
 	Ok(s)
 }
 
-/// Stores the settings, `off` forgets them (the repository stays in the
-/// bucket). Returns the repository password when it made a new one: it
+/// Stores the settings, `off` forgets them (the repository stays on the
+/// remote). Returns the repository password when it made a new one: it
 /// is shown this once, the admin keeps it off the server.
 pub fn save(
 	conn: &Connection,
@@ -637,15 +740,21 @@ pub fn save(
 	let s = check(s, default_path)?;
 	let old = stored(conn);
 
-	// the same key keeps its secret when none is sent
-	let same_key = old
-		.as_ref()
-		.filter(|o| o.provider == s.provider && o.key_id == s.key_id);
+	// the same key at the same place keeps its secret when none is sent:
+	// an SFTP password mustn't go to another host
+	let same_key = old.as_ref().filter(|o| {
+		o.provider == s.provider
+			&& o.key_id == s.key_id
+			&& o.endpoint == s.endpoint
+	});
 	let secret = match same_key {
 		_ if !s.secret.is_empty() => {
 			crate::secrets::seal_with(key_file, &s.secret)?
 		}
 		Some(o) => o.secret.clone(),
+		None if s.provider == "sftp" => {
+			return Err(Error::Invalid("the password is missing".into()));
+		}
 		None => {
 			return Err(Error::Invalid(
 				"the application key (secret) is missing".into(),
@@ -784,9 +893,10 @@ async fn request_set(
 	let new_password =
 		stored(&db.conn()).is_none() && s.repo_password.is_empty();
 	let description = format!(
-		"Copy the backups of all groups and of the server to {} (key ID {}) \
+		"Copy the backups of all groups and of the server to {} ({} {}) \
 		after each night.",
-		url(&s.provider, &s.endpoint, &s.bucket, &s.path),
+		url(&s.provider, &s.endpoint, &s.bucket, &s.path, &s.key_id),
+		key_label(&s.provider),
 		s.key_id
 	);
 	let sealed = crate::secrets::seal_with(
@@ -839,7 +949,7 @@ pub async fn confirmed(
 		Some(v) => log
 			.push(format!("the backups go to {} after each night", v.location)),
 		None => log.push(
-			"no more remote copies; the repository stays in the bucket".into(),
+			"no more remote copies; the repository stays on the remote".into(),
 		),
 	}
 	if let Some(p) = generated {
@@ -984,9 +1094,10 @@ async fn new_password(
 
 async fn test_route(
 	_authed: Authed,
+	State(cfg): State<std::sync::Arc<Config>>,
 	State(db): State<Db>,
 ) -> Result<Json<String>> {
-	required(&db)?
+	required(&db, &cfg.data_dir)?
 		.test()
 		.await
 		.map(Json)
@@ -1004,28 +1115,50 @@ pub fn routes() -> Router<AppState> {
 
 #[derive(Debug, clap::Subcommand)]
 pub enum RemoteCmd {
-	/// Copy the backups to Backblaze B2 or an S3-compatible storage after
-	/// each night. stdin: the application key (B2) or secret key (S3); a
-	/// second line is the password of an existing remote repository (a
-	/// new server restoring), without one genco makes a new one and
-	/// prints it once. Run by the agent, an admin confirms it first.
+	/// Copy the backups to Backblaze B2, an S3-compatible storage or an
+	/// SFTP login (a storage box) after each night. stdin: the application
+	/// key (B2), secret key (S3) or password (SFTP); a second line is the
+	/// password of an existing remote repository (a new server restoring),
+	/// without one genco makes a new one and prints it once. Run by the
+	/// agent, an admin confirms it first.
 	Set {
-		#[clap(long, required_unless_present = "s3")]
+		#[clap(long, required_unless_present_any = ["s3", "sftp"])]
 		b2: bool,
 		#[clap(long, conflicts_with = "b2")]
 		s3: bool,
+		#[clap(
+			long,
+			conflicts_with_all = ["b2", "s3"],
+			requires_all = ["host", "user"]
+		)]
+		sftp: bool,
 		/// B2's keyID or the S3 access key
-		#[clap(long)]
-		key_id: String,
-		#[clap(long)]
-		bucket: String,
-		/// inside the bucket, genco/<panel name> by default
+		#[clap(
+			long,
+			required_unless_present = "sftp",
+			conflicts_with = "sftp"
+		)]
+		key_id: Option<String>,
+		#[clap(
+			long,
+			required_unless_present = "sftp",
+			conflicts_with = "sftp"
+		)]
+		bucket: Option<String>,
+		/// SFTP only: host or host:port, e.g. u123.your-storagebox.de:23
+		#[clap(long, requires = "sftp")]
+		host: Option<String>,
+		/// SFTP only: the login
+		#[clap(long, requires = "sftp")]
+		user: Option<String>,
+		/// inside the bucket or the login's home, genco/<panel name> by
+		/// default
 		#[clap(long)]
 		path: Option<String>,
 		/// S3 only: https://s3.example.com
-		#[clap(long, default_value = "")]
+		#[clap(long, default_value = "", conflicts_with = "sftp")]
 		endpoint: String,
-		#[clap(long, default_value = "")]
+		#[clap(long, default_value = "", conflicts_with = "sftp")]
 		region: String,
 		#[clap(long, default_value_t = 14)]
 		keep_daily: u32,
@@ -1041,7 +1174,7 @@ pub enum RemoteCmd {
 	Test,
 	/// The settings and the last copy, without key or password
 	Show,
-	/// Stop copying; the repository stays in the bucket. Run by the agent,
+	/// Stop copying; the repository stays on the remote. Run by the agent,
 	/// an admin confirms it first.
 	Off,
 }
@@ -1063,8 +1196,11 @@ pub async fn cli(
 		RemoteCmd::Set {
 			b2: _,
 			s3,
+			sftp,
 			key_id,
 			bucket,
+			host,
+			user,
 			path,
 			endpoint,
 			region,
@@ -1077,13 +1213,18 @@ pub async fn cli(
 			let mut lines = input.lines();
 			let secret = lines.next().unwrap_or("").trim().to_string();
 			let repo_password = lines.next().unwrap_or("").to_string();
+			let provider = match (s3, sftp) {
+				(true, _) => "s3",
+				(_, true) => "sftp",
+				_ => "b2",
+			};
 			let settings = Settings {
-				provider: if s3 { "s3" } else { "b2" }.into(),
-				bucket,
+				provider: provider.into(),
+				bucket: bucket.unwrap_or_default(),
 				path: path.unwrap_or_default(),
-				endpoint,
+				endpoint: host.unwrap_or(endpoint),
 				region,
-				key_id,
+				key_id: user.or(key_id).unwrap_or_default(),
 				secret,
 				repo_password,
 				keep: Keep {
@@ -1112,7 +1253,10 @@ pub async fn cli(
 			}
 			Ok(msg)
 		}
-		RemoteCmd::Test => required(db)?.test().await.map_err(Error::Invalid),
+		RemoteCmd::Test => required(db, &cfg.data_dir)?
+			.test()
+			.await
+			.map_err(Error::Invalid),
 		RemoteCmd::Show => {
 			// one lock at a time: both in one expression deadlocks
 			let Some(v) = view(&db.conn()) else {
@@ -1126,9 +1270,10 @@ pub async fn cli(
 				}
 			};
 			let mut out = format!(
-				"{}\nkey ID {}\nkeeps {} daily, {} weekly, {} monthly\n\
+				"{}\n{} {}\nkeeps {} daily, {} weekly, {} monthly\n\
 				upload limit {}\nlast copy {}",
 				v.location,
+				key_label(&v.provider),
 				v.key_id,
 				v.keep.daily,
 				v.keep.weekly,
@@ -1170,7 +1315,7 @@ pub async fn cli(
 			change(cfg, db, key_file, s, &by).await?;
 			Ok(
 				"no more remote copies, the admins are told; the repository \
-				stays in the bucket"
+				stays on the remote"
 					.into(),
 			)
 		}
@@ -1272,7 +1417,7 @@ mod tests {
 			..b2()
 		};
 		assert_eq!(save(&conn, &key, again, "genco/x").unwrap(), None);
-		let o = open(&conn, &key).unwrap().unwrap();
+		let o = open(&conn, &key, Path::new("/x")).unwrap().unwrap();
 		assert_eq!(o.secret, "K001secret");
 		assert_eq!(o.password, password);
 
@@ -1284,13 +1429,30 @@ mod tests {
 		};
 		assert!(save(&conn, &key, other, "genco/x").is_err());
 
+		// nor does another host: the password mustn't go there
+		let sftp = Settings {
+			provider: "sftp".into(),
+			endpoint: "a.example.com".into(),
+			key_id: "u1".into(),
+			secret: "sftp-pass".into(),
+			..b2()
+		};
+		save(&conn, &key, sftp.clone(), "genco/x").unwrap();
+		let moved = Settings {
+			endpoint: "b.example.com".into(),
+			secret: "".into(),
+			..sftp.clone()
+		};
+		assert!(save(&conn, &key, moved, "genco/x").is_err());
+		save(&conn, &key, b2(), "genco/x").unwrap();
+
 		// an existing repository's password replaces it
 		let restore = Settings {
 			repo_password: "from the safe".into(),
 			..b2()
 		};
 		save(&conn, &key, restore, "genco/x").unwrap();
-		let o = open(&conn, &key).unwrap().unwrap();
+		let o = open(&conn, &key, Path::new("/x")).unwrap().unwrap();
 		assert_eq!(o.password, "from the safe");
 
 		let off = Settings {
@@ -1319,6 +1481,7 @@ mod tests {
 			},
 			secret: "sec".into(),
 			password: "pw".into(),
+			known_hosts: "/data/remote-known-hosts".into(),
 		}
 	}
 
@@ -1340,7 +1503,96 @@ mod tests {
 		assert!(s3.contains(&("AWS_SECRET_ACCESS_KEY", "sec".into())));
 		assert!(s3.contains(&("AWS_DEFAULT_REGION", "eu-1".into())));
 
-		assert_eq!(limit_args(&opened("b2").stored), ["--limit-upload", "500"]);
+		assert_eq!(opened("b2").global_args(), ["--limit-upload", "500"]);
+	}
+
+	#[test]
+	fn restic_env_and_args_for_sftp() {
+		let mut o = opened("sftp");
+		o.stored.endpoint = "u1.your-storagebox.de:23".into();
+		let env = env(&o);
+		assert!(env.contains(&(
+			"RESTIC_REPOSITORY",
+			"sftp://id@u1.your-storagebox.de:23/genco/x".into()
+		)));
+		assert!(env.contains(&("SSHPASS", "sec".into())));
+		assert!(env.contains(&("RESTIC_PASSWORD", "pw".into())));
+		assert!(
+			!env.iter()
+				.any(|(k, _)| k.starts_with("AWS") || k.starts_with("B2"))
+		);
+
+		let args = o.global_args();
+		assert_eq!(args[..3], ["--limit-upload", "500", "-o"]);
+		assert!(args[3].starts_with("sftp.command=sshpass -e ssh -p 23 "));
+		assert!(args[3].ends_with(" id@u1.your-storagebox.de -s sftp"));
+		assert!(
+			args[3].contains("UserKnownHostsFile=/data/remote-known-hosts")
+				&& !args[3].contains("sec")
+		);
+
+		o.stored.endpoint = "backup.example.com".into();
+		o.stored.limit_upload = None;
+		assert_eq!(o.location(), "sftp://id@backup.example.com/genco/x");
+		let args = o.global_args();
+		assert!(!args[1].contains("-p "), "{args:?}");
+		assert!(args[1].ends_with(" id@backup.example.com -s sftp"));
+	}
+
+	#[test]
+	fn sftp_settings_are_checked() {
+		let sftp = || Settings {
+			provider: "sftp".into(),
+			endpoint: "u1.your-storagebox.de:23".into(),
+			key_id: "u1".into(),
+			secret: "secret".into(),
+			bucket: "ignored".into(),
+			region: "eu-1".into(),
+			..Default::default()
+		};
+		let s = check(sftp(), "genco/x").unwrap();
+		assert_eq!((s.bucket.as_str(), s.region.as_str()), ("", ""));
+		assert_eq!(s.path, "genco/x");
+		let s = Settings {
+			endpoint: "backup.example.com".into(),
+			..sftp()
+		};
+		assert!(check(s, "d").is_ok());
+		// a login's password may have spaces, a key not
+		let s = Settings {
+			secret: "two words".into(),
+			..sftp()
+		};
+		assert!(check(s, "d").is_ok());
+		let s = Settings {
+			secret: "line\nbreak".into(),
+			..sftp()
+		};
+		assert!(check(s, "d").is_err());
+
+		let bad = [
+			("endpoint", "-oProxyCommand=x"),
+			("endpoint", "host:port"),
+			("endpoint", "host:99999"),
+			("endpoint", "host:0"),
+			("endpoint", "host:+23"),
+			("endpoint", "sftp://host"),
+			("endpoint", "host name"),
+			("endpoint", ""),
+			("key_id", "-l"),
+			("key_id", "u1;ls"),
+			("key_id", "u'1"),
+			("path", "../x"),
+		];
+		for (field, v) in bad {
+			let mut s = sftp();
+			match field {
+				"endpoint" => s.endpoint = v.into(),
+				"key_id" => s.key_id = v.into(),
+				_ => s.path = v.into(),
+			}
+			assert!(check(s.clone(), "d").is_err(), "{s:?}");
+		}
 	}
 
 	#[test]
@@ -1361,7 +1613,7 @@ mod tests {
 	#[test]
 	fn required_says_when_there_is_no_remote() {
 		let db = Db::memory();
-		let err = required(&db).err().unwrap().to_string();
+		let err = required(&db, Path::new("/x")).err().unwrap().to_string();
 		assert!(err.contains("no remote backup is set up"), "{err}");
 	}
 
@@ -1410,8 +1662,11 @@ mod tests {
 		RemoteCmd::Set {
 			b2: true,
 			s3: false,
-			key_id: "0012ab".into(),
-			bucket: "acme-backups".into(),
+			sftp: false,
+			key_id: Some("0012ab".into()),
+			bucket: Some("acme-backups".into()),
+			host: None,
+			user: None,
 			path: None,
 			endpoint: "".into(),
 			region: "".into(),
@@ -1420,6 +1675,27 @@ mod tests {
 			keep_monthly: 12,
 			limit_upload: None,
 		}
+	}
+
+	#[test]
+	fn set_takes_sftp_with_host_and_user() {
+		#[derive(clap::Parser)]
+		struct Cli {
+			#[clap(subcommand)]
+			cmd: RemoteCmd,
+		}
+		let parse = |args: &str| {
+			let args = ["genco", "set"].into_iter().chain(args.split(' '));
+			<Cli as clap::Parser>::try_parse_from(args).map(|c| c.cmd)
+		};
+		let cmd = parse("--sftp --host h:23 --user u1").unwrap();
+		assert!(matches!(cmd, RemoteCmd::Set { sftp: true, .. }));
+		assert!(parse("--sftp --host h:23").is_err());
+		assert!(parse("--sftp --host h --user u --bucket b").is_err());
+		assert!(parse("--sftp --host h --user u --endpoint e").is_err());
+		assert!(parse("--b2 --key-id k").is_err());
+		assert!(parse("--b2 --key-id k --bucket b --host h").is_err());
+		assert!(parse("--b2 --key-id k --bucket b").is_ok());
 	}
 
 	#[tokio::test]
@@ -1503,7 +1779,7 @@ mod tests {
 			.join(format!("genco-remote-log-{}", rand::random::<u32>()));
 		let dir = dir.to_str().unwrap();
 		let mut log = Log::create(dir, 1, false).await.unwrap();
-		copy(&db, &mut log).await;
+		copy(&db, Path::new("/x"), &mut log).await;
 		assert!(log.ok);
 		assert_eq!(crate::job::read(dir, 1).await, "");
 		assert_eq!(state(&db.conn()), RemoteState::default());
@@ -1560,7 +1836,13 @@ mod tests {
 		assert!(log.join("\n").contains("Settings → Backups"), "{log:?}");
 		let kept: Vec<u8> = get_json(&db.conn(), NEW_PASSWORD).unwrap();
 		let password = crate::secrets::open_with(&key, &kept).unwrap();
-		assert_eq!(open(&db.conn(), &key).unwrap().unwrap().password, password);
+		assert_eq!(
+			open(&db.conn(), &key, Path::new("/x"))
+				.unwrap()
+				.unwrap()
+				.password,
+			password
+		);
 
 		confirmed(&cfg, &db, &key, None, "the agent", &mut log)
 			.await

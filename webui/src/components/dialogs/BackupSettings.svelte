@@ -11,11 +11,11 @@
 	import Form from '../win/Form.svelte';
 	import OneTimeSecret from '../OneTimeSecret.svelte';
 
-	// the copy of the backups off the server: Backblaze B2 or any
-	// S3-compatible storage
+	// the copy of the backups off the server: Backblaze B2, any
+	// S3-compatible storage or an SFTP login (a storage box)
 
 	let settings = $state<BackupSettings | null>(null);
-	let provider = $state<'off' | 'b2' | 's3'>('off');
+	let provider = $state<'off' | 'b2' | 's3' | 'sftp'>('off');
 	let bucket = $state('');
 	let path = $state('');
 	let endpoint = $state('');
@@ -107,29 +107,78 @@
 		}
 	}
 
+	const labels = {
+		off: { key: '', secret: '' },
+		b2: { key: 'keyID', secret: 'applicationKey' },
+		s3: { key: 'Access key', secret: 'Secret key' },
+		sftp: { key: 'User', secret: 'Password' },
+	};
+
 	const saved = $derived(settings?.remote ?? null);
+	// the stored secret only stays for the same login at the same place
+	const sameLogin = $derived(
+		!!saved &&
+			saved.provider === provider &&
+			saved.keyId === keyId &&
+			saved.endpoint === endpoint,
+	);
+
+	// another provider's endpoint and key don't fit
+	function switchTo(p: typeof provider) {
+		const r = settings?.remote;
+		const same = r?.provider === p;
+		bucket = same ? r.bucket : '';
+		endpoint = same ? r.endpoint : '';
+		region = same ? r.region : '';
+		keyId = same ? r.keyId : '';
+		secret = '';
+	}
 	const copy = $derived(settings?.state ?? null);
 </script>
 
 <fieldset>
 	<legend>Remote Copy</legend>
 	<p>
-		After each night's backup genco copies the new snapshots to a bucket off
-		the server, which keeps its own history. If the server is lost, the
-		groups and genco itself come back from there.
+		After each night's backup genco copies the new snapshots to a bucket or
+		storage box off the server, which keeps its own history. If the server
+		is lost, the groups and genco itself come back from there.
 	</p>
 	<div class="modes">
 		<label>
-			<input type="radio" bind:group={provider} value="off" />
+			<input
+				type="radio"
+				bind:group={provider}
+				value="off"
+				onchange={() => switchTo('off')}
+			/>
 			Only on this server
 		</label>
 		<label>
-			<input type="radio" bind:group={provider} value="b2" />
+			<input
+				type="radio"
+				bind:group={provider}
+				value="b2"
+				onchange={() => switchTo('b2')}
+			/>
 			Backblaze B2
 		</label>
 		<label>
-			<input type="radio" bind:group={provider} value="s3" />
+			<input
+				type="radio"
+				bind:group={provider}
+				value="s3"
+				onchange={() => switchTo('s3')}
+			/>
 			S3-compatible storage (Amazon S3, Wasabi, Infomaniak, …)
+		</label>
+		<label>
+			<input
+				type="radio"
+				bind:group={provider}
+				value="sftp"
+				onchange={() => switchTo('sftp')}
+			/>
+			SFTP (a storage box, e.g. Hetzner Storage Box)
 		</label>
 	</div>
 	{#if error}<p class="error">{error}</p>{/if}
@@ -150,26 +199,33 @@
 						bind:value={region}
 					/>
 				{/if}
-				<label for="b-bucket">Bucket:</label>
-				<input id="b-bucket" bind:value={bucket} />
-				<label for="b-path">Path:</label>
+				{#if provider === 'sftp'}
+					<label for="b-host">Host:</label>
+					<input
+						id="b-host"
+						placeholder="u123456.your-storagebox.de:23"
+						bind:value={endpoint}
+					/>
+				{:else}
+					<label for="b-bucket">Bucket:</label>
+					<input id="b-bucket" bind:value={bucket} />
+				{/if}
+				<label for="b-path"
+					>{provider === 'sftp' ? 'Folder' : 'Path'}:</label
+				>
 				<input
 					id="b-path"
 					placeholder={settings.defaultPath}
 					bind:value={path}
 				/>
-				<label for="b-key"
-					>{provider === 'b2' ? 'keyID' : 'Access key'}:</label
-				>
+				<label for="b-key">{labels[provider].key}:</label>
 				<input id="b-key" autocomplete="off" bind:value={keyId} />
-				<label for="b-secret">
-					{provider === 'b2' ? 'applicationKey' : 'Secret key'}:
-				</label>
+				<label for="b-secret">{labels[provider].secret}:</label>
 				<input
 					id="b-secret"
 					type="password"
 					autocomplete="new-password"
-					placeholder={saved ? '(unchanged)' : ''}
+					placeholder={sameLogin ? '(unchanged)' : ''}
 					bind:value={secret}
 				/>
 				<label for="b-repo">Repository password:</label>
@@ -221,8 +277,15 @@
 			<p class="hint">
 				Fill in the repository password only when this server takes over
 				an existing remote repository (a new server after the old one
-				was lost). The bucket must exist; the key needs read, write and
-				delete rights on it.
+				was lost).
+				{#if provider === 'sftp'}
+					The folder is inside the login's home, genco creates it. The
+					host's key is trusted the first time, a changed one stops
+					the copy.
+				{:else}
+					The bucket must exist; the key needs read, write and delete
+					rights on it.
+				{/if}
 			</p>
 		{/if}
 	{/if}

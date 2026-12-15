@@ -643,11 +643,13 @@ export type Snapshot = {
 /** the copy of the backups off the server, GET /settings/backup */
 export type BackupSettings = {
 	remote: {
-		provider: 'b2' | 's3';
+		provider: 'b2' | 's3' | 'sftp';
 		bucket: string;
 		path: string;
+		/** s3: the URL, sftp: host or host:port */
 		endpoint: string;
 		region: string;
+		/** sftp: the user */
 		keyId: string;
 		keep: { daily: number; weekly: number; monthly: number };
 		/** KiB/s */

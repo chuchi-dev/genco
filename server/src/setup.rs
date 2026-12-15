@@ -572,7 +572,8 @@ async fn apt_stopped(packages: &[&str]) -> Result<(), String> {
 /// restic, the repository's password and a timer at night. Without the
 /// password the backups can't be read: keep a copy somewhere else.
 async fn backups() -> Result<(), String> {
-	apt(&["restic"]).await?;
+	// ssh and sshpass for a remote copy over SFTP
+	apt(&["restic", "openssh-client", "sshpass"]).await?;
 	// the repository and the trash, only root may read them
 	sh("mkdir -p /var/backups/genco && chmod 700 /var/backups/genco").await?;
 	let password = crate::backup::PASSWORD_FILE;

@@ -17,7 +17,7 @@ need neither the panel nor an LLM.
 password manager. Without it nobody can read the backups. The backups
 are on the server's own disk (`/var/backups/genco/restic`): if the disk
 dies, they are gone too. Set up the remote copy (Settings → Backups,
-[below](#the-remote-copy-backblaze-b2-s3)) and keep its bucket key and
+[below](#the-remote-copy-backblaze-b2-s3-sftp)) and keep its bucket key and
 repository password outside the server too. Without a remote copy,
 copy the repository away now and then:
 
@@ -105,7 +105,7 @@ into the server's config, and the CLI does the same:
 | Update a runner | on it: `genco runner update` (a daily timer of `genco runner install` does it; Settings → Runners warns when a runner runs another version) |
 | Runner builds queue | a step with `on = "runner"` never builds on the server: its deploy waits in the queue until a runner takes it, oldest first; the log says the position and what the runners do. It fails after the queue timeout (Settings → Runners, 2 h; `wait = <minutes>` on the step can only shorten it), when no runner is online for 15 minutes, or at once without any runner. Cancel in the group's Deploy tab takes it out of the queue. Only detected steps (no genco.toml) build here, on a server without runners |
 | Back up now | `genco backup` |
-| Copy the backups off the server (Backblaze B2, S3) | Settings → Backups, or `genco backup remote set --b2 --key-id <keyID> --bucket <bucket> [--path genco/<panel>]` (the application key on stdin; see "The remote copy" below); `genco backup remote show`, `genco backup remote test`, `genco backup remote off` |
+| Copy the backups off the server (Backblaze B2, S3, SFTP) | Settings → Backups, or `genco backup remote set --b2 --key-id <keyID> --bucket <bucket> [--path genco/<panel>]` (the application key on stdin; SFTP: `--sftp --host <host[:port]> --user <user>`, the password on stdin; see "The remote copy" below); `genco backup remote show`, `genco backup remote test`, `genco backup remote off` |
 | List and restore snapshots | `genco backup snapshots [--tag group:shop] [--remote]`, `genco backup restore latest --tag group:shop,files --target /var/lib/genco/restore/shop [--remote]`; anything else with `genco restic [--remote] ...` |
 | Add a client, group, domain or database | `genco client add`, `genco group add`, `genco domain add`, `genco database add` (see `--help`) |
 | Change a domain | `genco domain set <name> --php 8.4` |
@@ -602,7 +602,7 @@ the snapshot stay.
 The file name inside the snapshot is always `/<database>.sql`. For a
 Craft site, run `php craft clear-caches/all` as the group user afterwards.
 
-### The remote copy (Backblaze B2, S3)
+### The remote copy (Backblaze B2, S3, SFTP)
 
 After each good full backup (the nightly one or Back Up Now) genco copies
 the new snapshots with `restic copy` into a second repository off the
@@ -622,6 +622,9 @@ genco backup remote set --b2 --key-id 0051234abcd --bucket acme-backups
 genco backup remote set --s3 --endpoint https://s3.example.com --region eu-1 \
 	--key-id AKIA... --bucket acme-backups [--path genco/panel] \
 	[--keep-daily 14 --keep-weekly 8 --keep-monthly 12] [--limit-upload 2048]
+# SFTP: a storage box (a login with a folder); Hetzner Storage Box: port 23
+genco backup remote set --sftp --host u123456.your-storagebox.de:23 --user u123456
+# then paste the login's password, Enter, Ctrl-D
 genco backup remote test    # connects, creates the repository if there is none
 ```
 
@@ -634,7 +637,12 @@ it, every admin gets a mail (and the AI agents' webhooks a notice) when
 the copy goes somewhere else or is turned off, and a turned off copy is a
 problem for a week (`backup:remote-off`), so it can't stop silently.
 
-The path in the bucket is `genco/<panel name>` by default. The key and
+The path in the bucket (with SFTP: the folder inside the login's home)
+is `genco/<panel name>` by default. With SFTP genco logs in with the
+password through `sshpass` and trusts the host's key the first time
+(`/var/lib/genco/remote-known-hosts`); a changed key stops the copy.
+When the provider really changed it, delete that file and run `genco
+backup remote test`. The key and
 the repository password are stored encrypted with
 `/etc/genco/secrets.key` and go to restic only in its environment; the
 panel shows neither.
@@ -654,7 +662,9 @@ The server's key may delete (restic removes old snapshots), so a
 compromised server can delete the copy too. Against that, let the bucket
 keep deleted files for a while: at Backblaze B2 the lifecycle setting
 "Keep prior versions for this number of days", at S3 versioning with a
-lifecycle rule.
+lifecycle rule. An SFTP login can delete too; use a storage box with
+its own snapshots (Hetzner Storage Box: automatic snapshots in its
+settings).
 
 Restoring from the remote copy works like from the local one, with
 `--remote`:
@@ -767,7 +777,10 @@ secret key), the bucket and path, and the remote repository's password.
 
    For S3: `RESTIC_REPOSITORY=s3:https://s3.example.com/acme-backups/genco/panel.example.com`
    with `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` (and
-   `AWS_DEFAULT_REGION`).
+   `AWS_DEFAULT_REGION`). For SFTP:
+   `RESTIC_REPOSITORY=sftp://u123456@u123456.your-storagebox.de:23/genco/panel.example.com`
+   (one slash: inside the login's home); restic asks for the login's
+   password.
 3. **Restore genco's config, database and certificates** as in step 3
    above, with `restic restore latest --tag system --target /tmp/sys`,
    and also the old local repository's password, so the new local
