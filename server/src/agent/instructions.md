@@ -305,8 +305,9 @@ field in the panel.
   (into a new root-only directory, it prints where), a database with `genco restic dump latest
   --tag group:g,db:x /x.sql | mariadb x_restored` (create it first).
 - Remote copy: when set up (Settings → Backups, `genco backup remote
-  show`), each good full backup is copied to Backblaze B2 or S3 with its
-  own history. Restore from it with `--remote` (`genco backup snapshots
+  show`), each good full backup is copied to Backblaze B2, S3 or an
+  SFTP storage box (`--sftp --host <host[:port]> --user <user>`, the
+  password on stdin) with its own history. Restore from it with `--remote` (`genco backup snapshots
   --remote`, `genco backup restore <id> --remote`,
   `genco restic --remote dump ...`), e.g. when the local repository is
   damaged. The admin sets it up (password, 2FA); your `genco backup

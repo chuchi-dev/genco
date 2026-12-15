@@ -110,6 +110,9 @@ terminal.
 - [x] offsite: a remote copy to Backblaze B2 or S3-compatible storage
       (`restic copy` after each full backup, own retention, Settings →
       Backups and `genco backup remote`), restores with `--remote`
+- [x] offsite over SFTP to a storage box (operator 2026-12-02: backup
+      providers offer a folder over FTP; restic has no FTP, so SFTP with
+      the login's password through sshpass, host key trusted on first use)
 - [ ] offsite: a key that can't delete (bucket versioning instead of
       restic's prune on the server)
 
@@ -456,4 +459,6 @@ Still open:
   Done (2026-11-24).
 - Chat attachments in `/var/lib/genco/uploads` are never deleted: decide
   on a cleanup (e.g. after 90 days, or with their conversation; operator
-  not sure yet, 2026-11-02).
+  not sure yet, 2026-11-02). Kept (operator, 2026-12-02): no cleanup
+  while there is storage; they stay in the system backup, restic stores
+  each file once.

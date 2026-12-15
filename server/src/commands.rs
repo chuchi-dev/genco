@@ -159,6 +159,7 @@ pub(crate) async fn backup_cmd(cfg: Config) -> Result<(), String> {
 		.map_err(|e| e.to_string())?;
 	let ctx = backup::Ctx {
 		db: db.clone(),
+		data_dir: cfg.data_dir.clone(),
 		events: Events::new(),
 		print: true,
 	};

@@ -6,7 +6,7 @@
 
 pub mod remote;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
 use axum::extract::{Path as UrlPath, Query, State};
@@ -113,6 +113,8 @@ pub fn restic() -> Command {
 
 pub struct Ctx {
 	pub db: Db,
+	/// genco's data dir, the remote's known SFTP hosts are there
+	pub data_dir: PathBuf,
 	pub events: Events,
 	/// `genco backup` prints the log too
 	pub print: bool,
@@ -271,7 +273,7 @@ async fn backup(ctx: &Ctx, log: &mut Log, only: Option<i64>) {
 	// off the server only what is good here; a failed copy is a problem
 	// of its own, not a failed backup
 	if log.ok {
-		remote::copy(&ctx.db, log).await;
+		remote::copy(&ctx.db, &ctx.data_dir, log).await;
 	} else if remote::view(&ctx.db.conn()).is_some() {
 		log.line("no remote copy after a failed backup").await;
 	}
@@ -493,8 +495,12 @@ struct Which {
 }
 
 /// The remote if asked for, an error when there is none.
-fn repo(db: &Db, remote: bool) -> Result<Option<remote::Opened>> {
-	remote.then(|| remote::required(db)).transpose()
+fn repo(
+	db: &Db,
+	data_dir: &Path,
+	remote: bool,
+) -> Result<Option<remote::Opened>> {
+	remote.then(|| remote::required(db, data_dir)).transpose()
 }
 
 fn parse_snapshots(json: &[u8]) -> Result<Vec<Snapshot>> {
@@ -534,6 +540,7 @@ fn start(
 	let id = create(&state.db.conn(), started_by, group_id)?;
 	let ctx = Ctx {
 		db: state.db.clone(),
+		data_dir: state.cfg.data_dir.clone(),
 		events: state.events.clone(),
 		print: false,
 	};
@@ -577,22 +584,24 @@ async fn backup_log(
 
 async fn group_snapshots(
 	_authed: Authed,
+	State(cfg): State<std::sync::Arc<crate::config::Config>>,
 	State(db): State<Db>,
 	UrlPath(id): UrlPath<i64>,
 	Query(which): Query<Which>,
 ) -> Result<Json<Vec<Snapshot>>> {
 	let group = hosting::find_group(&db.conn(), id)?;
-	let remote = repo(&db, which.remote)?;
+	let remote = repo(&db, &cfg.data_dir, which.remote)?;
 	let tag = format!("group:{}", group.name);
 	Ok(Json(snapshots(remote.as_ref(), &tag).await?))
 }
 
 async fn system_snapshots(
 	_authed: Authed,
+	State(cfg): State<std::sync::Arc<crate::config::Config>>,
 	State(db): State<Db>,
 	Query(which): Query<Which>,
 ) -> Result<Json<Vec<Snapshot>>> {
-	let remote = repo(&db, which.remote)?;
+	let remote = repo(&db, &cfg.data_dir, which.remote)?;
 	Ok(Json(snapshots(remote.as_ref(), "system").await?))
 }
 
@@ -653,7 +662,7 @@ pub async fn cli(
 ) -> Result<String> {
 	match cmd {
 		BackupCmd::Snapshots { tag, remote } => {
-			let remote = repo(db, remote)?;
+			let remote = repo(db, &cfg.data_dir, remote)?;
 			let lines: Vec<String> = snapshots(remote.as_ref(), &tag)
 				.await?
 				.iter()
@@ -676,7 +685,7 @@ pub async fn cli(
 			include,
 			remote,
 		} => {
-			let remote = repo(db, remote)?;
+			let remote = repo(db, &cfg.data_dir, remote)?;
 			let target = match target {
 				Some(t) => t,
 				None => PathBuf::from(RESTORE).join(crate::util::stamp().await),

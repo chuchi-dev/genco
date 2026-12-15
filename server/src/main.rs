@@ -393,7 +393,7 @@ async fn run(args: Args) -> Result<(), String> {
 		Cmd::Restic { remote, args } => {
 			let mut cmd = if remote {
 				let db = Db::open(&cfg.db_path())?;
-				backup::remote::required(&db)
+				backup::remote::required(&db, &cfg.data_dir)
 					.map_err(|e| e.to_string())?
 					.restic()
 			} else {
