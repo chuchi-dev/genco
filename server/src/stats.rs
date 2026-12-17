@@ -73,6 +73,8 @@ impl StatsDb {
 // errors) are totals of the period, the rest averages
 const SCHEMA: &str = "
 	PRAGMA journal_mode = WAL;
+	-- `genco mail stats` opens it while the server writes
+	PRAGMA busy_timeout = 5000;
 	CREATE TABLE IF NOT EXISTS samples (
 		at INTEGER NOT NULL,
 		period INTEGER NOT NULL,
@@ -87,6 +89,9 @@ const SCHEMA: &str = "
 	);
 	CREATE INDEX IF NOT EXISTS samples_scope
 		ON samples(scope, period, at);
+	-- older hourly rows hold avg(memory) as a REAL, which reads fail on
+	UPDATE samples SET memory = CAST(round(memory) AS INTEGER)
+		WHERE period = 3600 AND typeof(memory) = 'real';
 ";
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
@@ -734,7 +739,8 @@ fn rollup(conn: &Connection, at: i64) -> rusqlite::Result<()> {
 		conn.execute(
 			"INSERT INTO samples (at, period, scope, cpu, memory, disk, rx,
 			tx, requests, errors)
-			SELECT ?1, 3600, scope, avg(cpu), avg(memory), max(disk),
+			SELECT ?1, 3600, scope, avg(cpu),
+			CAST(round(avg(memory)) AS INTEGER), max(disk),
 			sum(rx), sum(tx), sum(requests), sum(errors)
 			FROM samples WHERE period = 60 AND at >= ?1 AND at < ?2
 			GROUP BY scope",
@@ -1116,5 +1122,37 @@ mod tests {
 		assert_eq!(hours.len(), 1);
 		assert_eq!(hours[0].cpu, Some(20.0));
 		assert_eq!(hours[0].requests, Some(12));
+	}
+
+	#[test]
+	fn an_hour_of_odd_memory_reads_as_bytes() {
+		let stats = StatsDb::memory();
+		let conn = stats.conn();
+		let at = 10 * HOUR;
+		for memory in [100, 101] {
+			let rows = vec![(
+				"server".to_string(),
+				Sample {
+					at: at - 30 * MINUTE,
+					memory: Some(memory),
+					..Default::default()
+				},
+			)];
+			store(&conn, 60, &rows).unwrap();
+		}
+		rollup(&conn, at).unwrap();
+		let hours = points(&conn, "server", 3600, 0).unwrap();
+		assert_eq!(hours[0].memory, Some(101));
+
+		// a REAL stored by an older genco is repaired when it opens
+		conn.execute(
+			"INSERT INTO samples (at, period, scope, memory)
+			VALUES (?1, 3600, 'server', 50.5)",
+			[at],
+		)
+		.unwrap();
+		conn.execute_batch(SCHEMA).unwrap();
+		let hours = points(&conn, "server", 3600, 0).unwrap();
+		assert_eq!(hours[1].memory, Some(51));
 	}
 }
