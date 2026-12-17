@@ -44,6 +44,15 @@ pub(super) fn sender_logins(groups: &[Group]) -> Vec<String> {
 	lines
 }
 
+/// The DMARC report address is a mailbox, forward or send-only address
+/// of the domain already.
+fn dmarc_taken(d: &MailDomain) -> bool {
+	let address = crate::dmarc::address(&d.name);
+	d.mailboxes.iter().any(|b| b.address == address)
+		|| d.forwards.iter().any(|f| f.address == address)
+		|| d.send_only_addresses.iter().any(|s| s.address == address)
+}
+
 /// `docker`: Docker is installed (`docker_installed`).
 pub fn files(
 	cfg: &Config,
@@ -68,6 +77,17 @@ pub fn files(
 		}
 	}
 
+	// each receiving domain's DMARC reports go to genco, unless the
+	// address was a mailbox or forward before genco took it
+	let reports: Vec<String> = domains
+		.iter()
+		.filter(|d| !d.send_only && !dmarc_taken(d))
+		.map(|d| crate::dmarc::address(&d.name))
+		.collect();
+	for a in &reports {
+		forwards.insert(a.clone(), vec![a.clone()]);
+	}
+
 	// a send-only domain's mail goes out to its own MX, also from here
 	let receiving = domains.iter().filter(|d| !d.send_only);
 	let mut files = vec![
@@ -77,7 +97,18 @@ pub fn files(
 		),
 		map_file(
 			"mailboxes",
-			boxes().map(|b| format!("{0} {0}", b.address)).collect(),
+			boxes()
+				.map(|b| &b.address)
+				.chain(&reports)
+				.map(|a| format!("{a} {a}"))
+				.collect(),
+		),
+		map_file(
+			"transport",
+			reports
+				.iter()
+				.map(|a| format!("{a} {}:", crate::dmarc::TRANSPORT))
+				.collect(),
 		),
 		// a mailbox and a send-only address send as themselves only, a
 		// group's SMTP login as any address of the group's mail domains
@@ -413,6 +444,8 @@ pub fn postfix_settings(
 		),
 		("virtual_mailbox_maps", format!("texthash:{MAPS}/mailboxes")),
 		("virtual_alias_maps", format!("texthash:{MAPS}/forwards")),
+		// the DMARC report addresses go to genco (`dmarc`)
+		("transport_maps", format!("texthash:{MAPS}/transport")),
 		(
 			"virtual_transport",
 			"lmtp:unix:private/dovecot-lmtp".to_string(),
@@ -551,6 +584,37 @@ mod tests {
 	fn content<'a>(files: &'a [File], path: &str) -> &'a str {
 		let f = files.iter().find(|f| f.path.as_os_str() == path);
 		&f.unwrap_or_else(|| panic!("no {path}")).content
+	}
+
+	#[test]
+	fn dmarc_reports_of_receiving_domains_go_to_genco() {
+		let cfg: Config =
+			toml::from_str("domain = \"panel.example.com\"").unwrap();
+		let mut groups = send_only_groups();
+		let written = files(&cfg, &groups, true, false);
+		let transport = content(&written, "/etc/genco/mail/transport");
+		assert!(transport.contains("dmarc-reports@shop.ch genco-dmarc:\n"));
+		assert!(!transport.contains("textrem.ch"), "{transport}");
+		// accepted, and not taken by a catch-all
+		let boxes = content(&written, "/etc/genco/mail/mailboxes");
+		assert!(boxes.contains("dmarc-reports@shop.ch dmarc-reports@shop.ch"));
+		let forwards = content(&written, "/etc/genco/mail/forwards");
+		assert!(
+			forwards.contains("dmarc-reports@shop.ch dmarc-reports@shop.ch")
+		);
+
+		// an address that was a forward before genco took it stays one
+		groups[0].mail_domains[0].forwards.push(Forward {
+			id: 1,
+			mail_domain_id: 1,
+			address: "dmarc-reports@shop.ch".into(),
+			targets: vec!["a@b.ch".into()],
+		});
+		let written = files(&cfg, &groups, true, false);
+		let transport = content(&written, "/etc/genco/mail/transport");
+		assert!(!transport.contains("shop.ch"), "{transport}");
+		let forwards = content(&written, "/etc/genco/mail/forwards");
+		assert!(forwards.contains("dmarc-reports@shop.ch a@b.ch"));
 	}
 
 	#[test]

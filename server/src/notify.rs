@@ -36,7 +36,8 @@ fn settings(db: &Db) -> NotifySettings {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Notice {
-	/// "report" (routines and alerts), "update", "proposal", "test"
+	/// "report" (routines and alerts), "update", "proposal", "dmarc",
+	/// "test"
 	pub kind: &'static str,
 	pub attention: bool,
 	pub title: String,

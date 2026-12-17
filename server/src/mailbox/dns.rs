@@ -106,22 +106,43 @@ async fn dkim_txt(name: &str, value: String, note: &str) -> DnsRecord {
 }
 
 /// Any DMARC record of `domain` will do.
-async fn dmarc_record(domain: &str, value: String) -> DnsRecord {
+/// `reports`: the record has to send the reports to genco's address.
+async fn dmarc_record(domain: &str, value: String, reports: bool) -> DnsRecord {
 	let name = format!("_dmarc.{domain}");
 	let found: Vec<String> = crate::dns::dig_txt(&name)
 		.await
 		.into_iter()
 		.filter(|t| t.starts_with("v=DMARC1"))
 		.collect();
-	let ok = !found.is_empty();
-	record(
-		&name,
-		"TXT",
-		value,
-		found,
-		ok,
-		"what receivers do with mail that fails SPF and DKIM",
-	)
+	let address = crate::dmarc::address(domain);
+	let ok = found
+		.iter()
+		.any(|f| !reports || dmarc_reports_here(f, &address));
+	let note = if reports {
+		"what receivers do with mail that fails SPF and DKIM; their daily \
+		reports go to genco, shown here under DMARC reports"
+	} else {
+		"what receivers do with mail that fails SPF and DKIM"
+	};
+	record(&name, "TXT", value, found, ok, note)
+}
+
+/// The record's `rua` has `address` among its report addresses.
+fn dmarc_reports_here(record: &str, address: &str) -> bool {
+	record.split(';').any(|tag| {
+		let Some((k, v)) = tag.split_once('=') else {
+			return false;
+		};
+		k.trim() == "rua"
+			&& v.split(',').any(|uri| {
+				uri.trim().strip_prefix("mailto:").is_some_and(|a| {
+					// a size limit may follow: `mailto:a@b!10m`
+					a.split('!')
+						.next()
+						.is_some_and(|a| a.eq_ignore_ascii_case(address))
+				})
+			})
+	})
 }
 
 /// The reverse DNS of the server's address says `name`, the one postfix
@@ -243,6 +264,7 @@ pub(super) async fn dns_check(
 			dmarc_record(
 				domain,
 				format!("v=DMARC1; p=none; rua=mailto:postmaster@{domain}"),
+				false,
 			)
 			.await,
 		);
@@ -273,7 +295,11 @@ pub(super) async fn dns_check(
 	records.push(
 		dmarc_record(
 			domain,
-			format!("v=DMARC1; p=quarantine; rua=mailto:postmaster@{domain}"),
+			format!(
+				"v=DMARC1; p=quarantine; rua=mailto:{}",
+				crate::dmarc::address(domain)
+			),
+			true,
 		)
 		.await,
 	);
@@ -362,7 +388,9 @@ pub async fn panel_dns(
 			dkim_txt(&name, value, "the key genco signs its mails with").await,
 		);
 	}
-	records.push(dmarc_record(&panel, "v=DMARC1; p=quarantine".into()).await);
+	records.push(
+		dmarc_record(&panel, "v=DMARC1; p=quarantine".into(), false).await,
+	);
 
 	// postfix greets with this name, the PTR should say the same
 	let helo = if enabled(groups) {
@@ -377,6 +405,24 @@ pub async fn panel_dns(
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[test]
+	fn dmarc_reports_go_to_genco() {
+		let to = "dmarc-reports@shop.ch";
+		for (record, here) in [
+			("v=DMARC1; p=none; rua=mailto:dmarc-reports@shop.ch", true),
+			(
+				"v=DMARC1;p=reject;rua=mailto:x@y.ch,mailto:dmarc-reports@shop.ch!10m",
+				true,
+			),
+			("v=DMARC1; p=none; rua=mailto:DMARC-Reports@Shop.ch", true),
+			("v=DMARC1; p=none; rua=mailto:postmaster@shop.ch", false),
+			("v=DMARC1; p=none; ruf=mailto:dmarc-reports@shop.ch", false),
+			("v=DMARC1; p=none", false),
+		] {
+			assert_eq!(dmarc_reports_here(record, to), here, "{record}");
+		}
+	}
 
 	#[test]
 	fn spf_and_dkim_records_are_compared_by_their_terms() {

@@ -83,11 +83,28 @@ fn authoritative(text: &str) -> Option<Vec<String>> {
 	)
 }
 
+/// The reverse DNS name of a stranger's address, from the resolver, only
+/// when the name points back to the address: the address's owner can
+/// put any name there.
+pub async fn ptr(ip: std::net::IpAddr) -> Option<String> {
+	let names = run_dig(&["-x", &ip.to_string()]).await?;
+	let kind = if ip.is_ipv4() { "A" } else { "AAAA" };
+	for name in names.iter().filter(|n| plain_name(n)).take(3) {
+		let back = run_dig(&[kind, name]).await.unwrap_or_default();
+		if back.iter().any(|a| a.parse() == Ok(ip)) {
+			return Some(name.to_ascii_lowercase());
+		}
+	}
+	None
+}
+
 /// `dig +short` with `args`, `None` if it got no answer at all.
 async fn run_dig(args: &[&str]) -> Option<Vec<String>> {
 	let out = Command::new("dig")
 		.args(["+short", "+time=3", "+tries=2"])
 		.args(args)
+		// a lookup given up on doesn't go on
+		.kill_on_drop(true)
 		.output()
 		.await
 		.ok()?;
