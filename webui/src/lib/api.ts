@@ -328,6 +328,43 @@ export type MailCounts = {
 	unknown: AddressCount[];
 };
 
+/** DMARC aggregate reports of a mail domain, see server dmarc/mod.rs */
+export type DmarcSummary = {
+	/** where the domain's DMARC record sends its reports */
+	address: string;
+	days: number;
+	reports: number;
+	last: number | null;
+	mails: number;
+	passed: number;
+	reporters: DmarcReporter[];
+	sources: DmarcSource[];
+};
+
+export type DmarcReporter = {
+	/** the org name the reporter gave, plain characters only */
+	org: string | null;
+	domain: string | null;
+	reports: number;
+	mails: number;
+};
+
+export type DmarcSource = {
+	ip: string;
+	ptr: string | null;
+	/** this server's own address */
+	own: boolean;
+	mails: number;
+	/** passed DMARC: SPF or DKIM aligned */
+	passed: number;
+	dkim: number;
+	spf: number;
+	quarantined: number;
+	rejected: number;
+	/** the domains it signed or sent with */
+	domains: string[];
+};
+
 export type Client = {
 	id: number;
 	name: string;

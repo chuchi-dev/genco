@@ -180,6 +180,7 @@ pub(crate) async fn serve(cfg: Config) -> Result<(), String> {
 	}
 	let stats = stats::StatsDb::open(&stats::path(&cfg))?;
 	stats::spawn(db.clone(), stats.clone());
+	dmarc::spawn(cfg.clone(), db.clone(), stats.clone());
 	checks::spawn(
 		cfg.clone(),
 		db.clone(),
@@ -207,6 +208,7 @@ pub(crate) async fn serve(cfg: Config) -> Result<(), String> {
 		.merge(actions::routes())
 		.merge(mail::routes())
 		.merge(mailbox::routes())
+		.merge(dmarc::routes())
 		.merge(files::routes())
 		.merge(dumps::routes())
 		.merge(routines::routes())

@@ -53,6 +53,8 @@ impl StatsDb {
 		conn.execute_batch(SCHEMA).map_err(|e| e.to_string())?;
 		conn.execute_batch(crate::mailbox::COUNTS_SCHEMA)
 			.map_err(|e| e.to_string())?;
+		conn.execute_batch(crate::dmarc::SCHEMA)
+			.map_err(|e| e.to_string())?;
 		Ok(Self(Arc::new(Mutex::new(conn))))
 	}
 
@@ -61,6 +63,7 @@ impl StatsDb {
 		let conn = Connection::open_in_memory().unwrap();
 		conn.execute_batch(SCHEMA).unwrap();
 		conn.execute_batch(crate::mailbox::COUNTS_SCHEMA).unwrap();
+		conn.execute_batch(crate::dmarc::SCHEMA).unwrap();
 		Self(Arc::new(Mutex::new(conn)))
 	}
 
