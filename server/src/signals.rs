@@ -22,6 +22,8 @@
 use std::collections::HashMap;
 use std::path::Path;
 
+use rusqlite::Connection;
+
 use crate::checks::Problem;
 use crate::hosting::Group;
 use crate::stats::StatsDb;
@@ -55,6 +57,17 @@ const MAX_SIGNS: usize = 10;
 const MAX_SHOWN: usize = 120;
 
 const DAY_MS: i64 = 24 * 3600 * 1000;
+
+/// Whether the alert `conversation` is about signs of a break-in.
+pub fn has_signs(conn: &Connection, conversation: i64) -> bool {
+	conn.query_row(
+		"SELECT EXISTS (SELECT 1 FROM alert_problems
+		WHERE conversation_id = ?1 AND key LIKE 'signal:%')",
+		[conversation],
+		|r| r.get(0),
+	)
+	.unwrap_or(false)
+}
 
 #[derive(Default)]
 pub struct Signals {
@@ -402,6 +415,26 @@ mod tests {
 			user: format!("g-{name}"),
 			..Default::default()
 		}
+	}
+
+	#[test]
+	fn an_alert_about_signs_is_known() {
+		let db = crate::db::Db::memory();
+		let conn = db.conn();
+		let alert = |key: &str| {
+			let kind = crate::conversations::Kind::Alert;
+			let id = crate::conversations::create_kind(&conn, "a", kind);
+			let id = id.unwrap();
+			conn.execute(
+				"INSERT INTO alert_problems (conversation_id, key)
+				VALUES (?1, ?2)",
+				rusqlite::params![id, key],
+			)
+			.unwrap();
+			id
+		};
+		assert!(has_signs(&conn, alert("signal:cpu:shop")));
+		assert!(!has_signs(&conn, alert("unit:x")));
 	}
 
 	#[test]

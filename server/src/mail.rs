@@ -16,7 +16,7 @@ use crate::AppState;
 use crate::config::Config;
 use crate::db::{Db, set_setting};
 use crate::error::{Error, Result};
-use crate::users::{self, Authed};
+use crate::users::Authed;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -343,14 +343,6 @@ pub async fn ensure_panel_key() -> std::result::Result<bool, String> {
 /// The DKIM record of genco's key.
 pub async fn panel_dkim_record() -> Option<String> {
 	crate::mailfilter::dkim_record_of(std::path::Path::new(PANEL_KEY)).await
-}
-
-/// Every admin's address.
-pub fn admins(db: &Db) -> Result<Vec<String>> {
-	Ok(users::list(&db.conn())?
-		.into_iter()
-		.map(|u| u.email)
-		.collect())
 }
 
 const POSTCONF: &str = "/usr/sbin/postconf";

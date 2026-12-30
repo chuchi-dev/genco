@@ -308,6 +308,9 @@ terminal.
 - [x] notifications: mail to the admins and/or a webhook (JSON POST with
       a bearer token), OK reports optionally too; noah takes them at
       `/api/observe/<server>/genco`
+- [x] each admin chooses their mails (or follows the choice for all):
+      plans to approve, security, other reports; a proposal can go to the
+      other admins too when the approver doesn't decide (`mailAllAfter`)
 
 ### 11c. Group limits (operator 2026-11-03)
 - [x] memory, CPU and tasks of a group's slice as settings (panel

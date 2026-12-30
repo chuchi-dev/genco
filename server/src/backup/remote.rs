@@ -877,6 +877,7 @@ fn changed(
 		text,
 		url: None,
 		proposal: None,
+		security: true,
 	}))
 }
 

@@ -1,18 +1,20 @@
 //! Tasks an AI agent (peers.rs) proposes to genco's agent. genco's
 //! planner (planner.rs) first turns the proposal into a short plan in a
-//! read-only sandbox; an admin approves that plan, asks for a change (the
-//! planner writes a new version) or rejects the proposal. Only an
+//! read-only sandbox; an admin approves that plan, asks for a change
+//! (the planner writes a new version) or rejects the proposal. Only an
 //! approved plan becomes a conversation: genco's agent gets the plan,
-//! never the proposal, so a proposal can't talk it into anything the admin
-//! didn't read. The agent may name the admin who gets the mail, otherwise
-//! every admin gets it; any admin decides. With a delay the mail goes only
-//! if nobody decided in the panel meanwhile. When genco's agent is done,
-//! its last answer goes back to the proposing agent's webhook; the agent
-//! can also poll the proposal (without the plans). A rejection (with the
-//! admin's reason, if any) and the expiry after `VALID_DAYS` go to the
-//! webhook too. The proposing agent can withdraw it while it is undecided.
-//! The mail (mail.rs) has a personal link for each admin, it decides
-//! without a login (links.rs).
+//! never the proposal, so a proposal can't talk it into anything the
+//! admin didn't read. The agent may name the admin who gets the mail,
+//! otherwise every admin gets it; any admin decides. With a delay the
+//! mail goes only if nobody decided in the panel meanwhile, and it can
+//! go to the other admins too when the approver doesn't decide in time.
+//! When genco's agent is done, its last answer goes back to the
+//! proposing agent's webhook; the agent can also poll the proposal
+//! (without the plans). A rejection (with the admin's reason, if any)
+//! and the expiry after `VALID_DAYS` go to the webhook too. The
+//! proposing agent can withdraw it while it is undecided. The mail
+//! (mail.rs) has a personal link for each admin, it decides without a
+//! login (links.rs).
 
 mod links;
 mod mail;
@@ -82,9 +84,11 @@ pub struct Proposal {
 	/// the change the planner works on now, and who asked for it
 	pub change_note: Option<String>,
 	pub change_by: Option<String>,
-	/// the admin who got the mail, `None` for every admin
+	/// the admin who gets the mail, `None` for every admin
 	pub approver: Option<String>,
 	pub approver_email: Option<String>,
+	/// the other admins get the mail then if nobody decides
+	pub all_at: Option<i64>,
 	/// planning, pending (the plan waits for an admin), approved (genco's
 	/// agent works on it), answered, rejected, expired, withdrawn (by the
 	/// proposing agent)
@@ -108,7 +112,7 @@ fn open(status: &str) -> bool {
 
 const SELECT: &str = "SELECT r.id, p.name, r.text, r.status, r.decided_by,
 	r.conversation_id, r.answer, r.created_at, r.peer_id, u.name, u.email,
-	r.removed_chars, r.plan_id, r.change_note, r.change_by
+	r.removed_chars, r.plan_id, r.change_note, r.change_by, r.all_at
 	FROM proposals r JOIN peers p ON p.id = r.peer_id
 	LEFT JOIN users u ON u.id = r.approver_id";
 
@@ -136,6 +140,7 @@ fn from_row(row: &rusqlite::Row) -> rusqlite::Result<Proposal> {
 		peer_id: row.get(8)?,
 		approver: row.get(9)?,
 		approver_email: row.get(10)?,
+		all_at: row.get(15)?,
 	})
 }
 
@@ -356,7 +361,8 @@ fn close(
 	}
 	let changed = conn.execute(
 		"UPDATE proposals SET status = ?1, decided_by = ?2, decided_at = ?3,
-		mail_at = NULL WHERE id = ?4 AND status IN ('planning', 'pending')",
+		mail_at = NULL, all_at = NULL
+		WHERE id = ?4 AND status IN ('planning', 'pending')",
 		params![status, by, now(), p.id],
 	)?;
 	if changed != 1 {
@@ -421,6 +427,7 @@ async fn tell(cfg: &Config, db: &Db, p: &Proposal, text: String) {
 			.zip(p.conversation_id)
 			.map(|(d, c)| format!("https://{d}/?chat={c}")),
 		proposal: Some(p.id),
+		security: false,
 	};
 	if let Err(e) = peers::send(cfg, &peer, &n).await {
 		tracing::error!("answer to {} about proposal {}: {e}", peer.name, p.id);
@@ -486,13 +493,17 @@ struct ProposeReq {
 	/// goes, 0 mails right away once the plan is there
 	#[serde(default)]
 	mail_delay: i64,
+	/// minutes the approver has after their mail before every other admin
+	/// gets one too, 0 never mails the others
+	#[serde(default)]
+	mail_all_after: i64,
 }
 
 #[derive(Debug, Serialize)]
 struct Created {
 	id: i64,
 	status: &'static str,
-	/// with mail off: nobody gets a mail, the admins see it in the panel
+	/// why no mail goes out once the plan is there
 	#[serde(skip_serializing_if = "Option::is_none")]
 	note: Option<&'static str>,
 }
@@ -514,7 +525,8 @@ pub(crate) fn planner(
 
 /// An agent proposes a task; the planner plans it in the background, then
 /// its approver or every admin gets a mail, after `mailDelay` minutes if
-/// nobody decided by then.
+/// nobody decided by then. `mailAllAfter` minutes later the other admins
+/// get it too.
 async fn propose(
 	token: ApiToken,
 	State(cfg): State<Arc<Config>>,
@@ -530,28 +542,56 @@ async fn propose(
 			"mailDelay is 0 to {MAX_MAIL_DELAY} minutes"
 		)));
 	}
-	let id = {
+	if !(0..=MAX_MAIL_DELAY).contains(&req.mail_all_after) {
+		return Err(Error::Invalid(format!(
+			"mailAllAfter is 0 to {MAX_MAIL_DELAY} minutes"
+		)));
+	}
+	let (id, unmailed) = {
 		let conn = db.conn();
 		let approver_id = match req.approver.trim() {
+			"" if req.mail_all_after > 0 => {
+				return Err(Error::Invalid(
+					"mailAllAfter needs an approver, without one every \
+					admin gets the mail right away"
+						.into(),
+				));
+			}
 			"" => None,
 			email => Some(approver(&conn, email)?),
 		};
 		let id = insert(&conn, peer, &req.text, approver_id)?;
-		if req.mail_delay > 0 {
-			conn.execute(
-				"UPDATE proposals SET mail_at = ?1 WHERE id = ?2",
-				params![now() + req.mail_delay * 60_000, id],
-			)?;
-		}
-		id
+		let mail_at =
+			(req.mail_delay > 0).then(|| now() + req.mail_delay * 60_000);
+		let all_after = (req.mail_all_after > 0).then_some(req.mail_all_after);
+		conn.execute(
+			"UPDATE proposals SET mail_at = ?1, all_after = ?2 WHERE id = ?3",
+			params![mail_at, all_after, id],
+		)?;
+		(id, mail::recipients(&conn, id)?.is_empty())
 	};
 	events.send(Event::Approvals);
 	planner(cfg, db.clone(), events, &runner).start(id);
 
-	let note = crate::mail::off(&db).then_some(
-		"mail is off on this server: no mail goes to the approver, the \
-		admins see the proposal in the panel",
-	);
+	let note = if crate::mail::off(&db) {
+		Some(
+			"mail is off on this server: no mail goes to the approver, the \
+			admins see the proposal in the panel",
+		)
+	} else if unmailed && req.mail_all_after > 0 {
+		Some(
+			"the approver wants no mails about proposals: tell them \
+			yourself, they see it in the panel; the other admins who want \
+			such mails get one after mailAllAfter",
+		)
+	} else if unmailed {
+		Some(
+			"the approver (or every admin, without one) wants no mails \
+			about proposals: tell them yourself, they see it in the panel",
+		)
+	} else {
+		None
+	};
 	Ok(Json(Created {
 		id,
 		status: "planning",
@@ -723,7 +763,8 @@ fn changed(
 	}
 	let changed = conn.execute(
 		"UPDATE proposals SET status = 'planning', change_note = ?1,
-		change_by = ?2, mail_at = NULL WHERE id = ?3 AND status = 'pending'",
+		change_by = ?2, mail_at = NULL, all_at = NULL
+		WHERE id = ?3 AND status = 'pending'",
 		params![note, by.name, id],
 	)?;
 	if changed != 1 {
@@ -857,7 +898,8 @@ fn expire(conn: &Connection) -> Result<Vec<Proposal>> {
 	let mut expired = vec![];
 	for id in ids {
 		let changed = conn.execute(
-			"UPDATE proposals SET status = 'expired', mail_at = NULL
+			"UPDATE proposals SET status = 'expired', mail_at = NULL,
+			all_at = NULL
 			WHERE id = ?1 AND status IN ('planning', 'pending')",
 			[id],
 		)?;

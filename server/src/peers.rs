@@ -18,7 +18,7 @@ use crate::AppState;
 use crate::config::Config;
 use crate::db::{Db, now};
 use crate::error::{Error, Result};
-use crate::notify::Notice;
+use crate::notify::{Mails, Notice};
 use crate::tokens;
 use crate::users::Authed;
 
@@ -152,12 +152,10 @@ pub fn adopt_old_webhook(db: &Db) -> Result<()> {
 	let key = (!token.is_empty()).then_some(token);
 	let all = old["webhookAll"].as_bool().unwrap_or(false);
 	create(&conn, "Webhook", &url, all, key)?;
-	let mail = old["mail"].as_bool().unwrap_or(true);
-	crate::db::set_setting(
-		&conn,
-		"notify",
-		&serde_json::json!({ "mail": mail }).to_string(),
-	)?;
+	// only the choice of mails stays
+	let mails: Mails = serde_json::from_value(old).unwrap_or_default();
+	let mails = serde_json::to_string(&mails).unwrap();
+	crate::db::set_setting(&conn, "notify", &mails)?;
 	tracing::info!("the notification webhook is the AI agent Webhook now");
 	Ok(())
 }
@@ -172,14 +170,19 @@ struct Payload<'a> {
 	notice: &'a Notice,
 }
 
-/// A POST to the agent's webhook with its key as the bearer token.
+/// A POST to the agent's webhook with its key as the bearer token. A
+/// redirect is an error: followed to a login page, its 200 would count as
+/// delivered.
 pub async fn send(cfg: &Config, peer: &Peer, n: &Notice) -> Result<()> {
 	let payload = Payload {
 		server: cfg.domain.as_deref().unwrap_or("localhost"),
 		status: if n.attention { "attention" } else { "ok" },
 		notice: n,
 	};
-	let res = reqwest::Client::new()
+	let res = reqwest::Client::builder()
+		.redirect(reqwest::redirect::Policy::none())
+		.build()
+		.map_err(|e| Error::Internal(format!("webhook: {e}")))?
 		.post(&peer.webhook_url)
 		.timeout(Duration::from_secs(20))
 		.bearer_auth(&peer.key)
@@ -196,24 +199,30 @@ pub async fn send(cfg: &Config, peer: &Peer, n: &Notice) -> Result<()> {
 	Ok(())
 }
 
-/// A report to every agent with a webhook that wants it; errors are
-/// logged, a report must not fail because a webhook is down.
-pub async fn notify(cfg: &Config, db: &Db, n: &Notice) {
+/// A report to every agent with a webhook that wants it, to all at once so
+/// slow ones don't add up; errors are logged, a report must not fail
+/// because a webhook is down. Returns whether one of them got it.
+pub async fn notify(cfg: &Config, db: &Db, n: &Notice) -> bool {
 	let peers = match list(&db.conn()) {
 		Ok(p) => p,
 		Err(e) => {
 			tracing::error!("AI agents: {e}");
-			return;
+			return false;
 		}
 	};
-	for p in peers {
-		if p.webhook_url.is_empty() || !(n.attention || p.webhook_all) {
-			continue;
-		}
-		if let Err(e) = send(cfg, &p, n).await {
-			tracing::error!("webhook of {} about {}: {e}", p.name, n.title);
-		}
-	}
+
+	let wanted = peers.iter().filter(|p| {
+		!p.webhook_url.is_empty() && (n.attention || p.webhook_all)
+	});
+	let sends = wanted.map(async |p| {
+		send(cfg, p, n)
+			.await
+			.inspect_err(|e| {
+				tracing::error!("webhook of {} about {}: {e}", p.name, n.title)
+			})
+			.is_ok()
+	});
+	futures::future::join_all(sends).await.contains(&true)
 }
 
 async fn list_route(
@@ -334,6 +343,7 @@ async fn test_route(
 		),
 		url: None,
 		proposal: None,
+		security: false,
 	};
 	send(&cfg, &peer, &n).await?;
 	Ok(Json(()))
@@ -375,13 +385,56 @@ mod tests {
 		assert!(create(&conn, "Corleone", "", false, None).is_err());
 	}
 
+	#[tokio::test]
+	async fn a_redirect_is_not_delivered() {
+		let app = Router::new()
+			.route("/hook", post(async || ()))
+			.route("/login", routing::get(async || ()))
+			.route(
+				"/moved",
+				post(async || axum::response::Redirect::to("/login")),
+			);
+		let listener =
+			tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+		let addr = listener.local_addr().unwrap();
+		tokio::spawn(async { axum::serve(listener, app).await });
+
+		let cfg: Config = toml::from_str("").unwrap();
+		let db = Db::memory();
+		let n = Notice {
+			kind: "test",
+			attention: true,
+			title: "Test".into(),
+			text: String::new(),
+			url: None,
+			proposal: None,
+			security: false,
+		};
+		assert!(!notify(&cfg, &db, &n).await);
+
+		let add = |path: &str| {
+			let url = format!("http://{addr}{path}");
+			let conn = db.conn();
+			create(&conn, path, "", false, None).unwrap();
+			conn.execute(
+				"UPDATE peers SET webhook_url = ?1 WHERE name = ?2",
+				[&url, path],
+			)
+			.unwrap();
+		};
+		add("/moved");
+		assert!(!notify(&cfg, &db, &n).await);
+		add("/hook");
+		assert!(notify(&cfg, &db, &n).await);
+	}
+
 	#[test]
 	fn the_old_webhook_becomes_an_agent() {
 		let db = Db::memory();
 		crate::db::set_setting(
 			&db.conn(),
 			"notify",
-			r#"{"mail":false,"webhookUrl":"https://a.example/hook",
+			r#"{"reports":"off","webhookUrl":"https://a.example/hook",
 			"webhookToken":"tok","webhookAll":true}"#,
 		)
 		.unwrap();
@@ -394,8 +447,9 @@ mod tests {
 		assert_eq!(peers[0].webhook_url, "https://a.example/hook");
 		assert!(peers[0].webhook_all);
 		assert!(by_key(&conn, "tok").unwrap().is_some());
-		let notify: serde_json::Value =
-			crate::db::get_json(&conn, "notify").unwrap();
-		assert_eq!(notify, serde_json::json!({ "mail": false }));
+		let notify = crate::db::get_setting(&conn, "notify").unwrap().unwrap();
+		assert!(!notify.contains("webhook"));
+		let mails: Mails = serde_json::from_str(&notify).unwrap();
+		assert_eq!(mails.reports, crate::notify::Reports::Off);
 	}
 }

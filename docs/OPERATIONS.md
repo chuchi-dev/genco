@@ -359,9 +359,10 @@ stops the panel and new changes. To get a working binary back, run the
 install script again.
 
 genco checks the server every minute and runs a health check every
-morning. When the agent can't run them (no credit, no key), the admins
-still get a mail "genco needs attention" with the problem (and the AI
-agents' webhooks a POST, Start → AI Agents).
+morning. When the agent can't run them (no credit, no key), the problem
+still goes out as a report: to the AI agents' webhooks (Start → AI
+Agents), or as a mail "genco needs attention" to the admins, see
+[section 7](#7-notifications-and-the-agents-model).
 
 **If the agent has no credit:** the panel keeps working; only the agent
 window answers with an error. Top up the key, or put another one into
@@ -896,14 +897,28 @@ The agent's reports are its routines (daily health check, weekly update
 round, weekly security review), the minute checks' alerts and update
 notices.
 
-- **Mail** (Settings → Notifications): the reports that need attention
-  go to every admin, not with mail off in Settings → Mail.
+- **Mail** (Settings → Notifications): chosen for all admins, and each
+  admin can choose their own under "Mails to you". With mail off nobody
+  gets any.
+  - **Plans of AI agents to approve**, on by default. Without them the
+    plans are only in the panel, where approving needs two-factor login.
+  - **Security**, on by default and mailed even if an AI agent got the
+    report: alerts about signs of a break-in, reports genco's agent
+    couldn't finish, and remote backups that go somewhere else or stop.
+    Turning them off asks for the 2FA code, or the password.
+  - **Other reports** that need attention, by default only when no AI
+    agent got them: there is none with a webhook, or its webhook failed.
+    "Always" mails all of them, "Never" none, then one whose webhook
+    failed is only in the panel.
+
+  Deletion confirmations and invites are always mailed.
 - **Webhooks** of AI agents (Start → AI Agents): an `https://` address
   per agent. genco POSTs JSON with the agent's key as
   `Authorization: Bearer <key>`, the reports that need attention, or all
   of them with "OK reports too". "Test" sends one with kind `test`. The
-  receiver answers with any 2xx within 20 seconds; genco doesn't retry,
-  the report stays in the panel either way.
+  receiver answers with any 2xx within 20 seconds (a redirect counts as
+  failed); genco doesn't retry, it mails the admins instead (see above),
+  and the report stays in the panel either way.
 
 ```json
 {
@@ -965,9 +980,14 @@ agent may:
   there, without `approver` every admin does; any admin decides. With
   `"mailDelay": 10` the mail goes only if nobody decided within 10
   minutes (at most 1440), meanwhile the taskbar shows "1 to approve" to
-  every admin. With mail off (Settings → Mail) no mail goes out, the
-  answer has a `note` saying so and only the taskbar shows it. The
-  proposal waits in Start → Approvals (it shows who got the mail):
+  every admin. With `"mailAllAfter": 5` the other admins get the mail
+  too when nobody decided 5 minutes after the approver's mail (at most
+  1440, checked every minute); from then on the proposal is for every
+  admin. An admin may want no mails about plans, the answer has a `note`
+  when the approver, or nobody, gets one: tell them yourself then. With
+  mail off (Settings → Mail) no mail goes out, the answer has a `note`
+  saying so and only the taskbar shows it. The proposal waits in Start →
+  Approvals (it shows the approver):
 
   - **Approve** takes the admin's second factor (see
     [Approvals](#approvals)). The plan becomes a conversation of genco's

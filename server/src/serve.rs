@@ -258,6 +258,7 @@ pub(crate) async fn serve(cfg: Config) -> Result<(), String> {
 	// right away
 	let server = axum::serve(listener, app).with_graceful_shutdown({
 		let events = events.clone();
+		let runner = runner.clone();
 		async move {
 			let mut term =
 				signal::unix::signal(signal::unix::SignalKind::terminate())
@@ -270,7 +271,7 @@ pub(crate) async fn serve(cfg: Config) -> Result<(), String> {
 			events.close();
 		}
 	});
-	tokio::select! {
+	let res = tokio::select! {
 		res = server => res.map_err(|e| e.to_string()),
 		_ = async {
 			events.closed().await;
@@ -279,7 +280,12 @@ pub(crate) async fn serve(cfg: Config) -> Result<(), String> {
 			tracing::warn!("requests still open after 5 s, exiting anyway");
 			Ok(())
 		}
-	}
+	};
+
+	// a report's mail waits for the webhooks and isn't sent again; with
+	// the 5 s above less than the unit's TimeoutStopSec
+	runner.sent(Duration::from_secs(14)).await;
+	res
 }
 
 #[cfg(test)]
