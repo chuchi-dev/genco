@@ -1040,9 +1040,10 @@ Claude Sonnet 5.6, or with `openrouter-key` also Gemini 4 Carbon, Gemini
 restart. `model` in the config is the default until one is chosen there
 and may be any other OpenRouter id. A model that a genco update replaced,
 like Claude Opus 5.5, becomes its newer version. Anthropic keeps the
-requests of Claude Opus 5.6 for 30 days. After a change of the keys run
-`systemctl restart genco`. The costs are under the server's page in the
-Explorer (Agent costs).
+requests of Claude Opus 5.6 for 30 days, where that isn't allowed choose
+Claude Sonnet 5.6. After a change of the keys run `systemctl restart
+genco`. The costs are under the server's page in the Explorer (Agent
+costs).
 
 ### Showing the panel in another site
 

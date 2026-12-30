@@ -133,7 +133,10 @@ export class Chat {
 			const m = ev.message;
 			if (m.conversationId !== this.current) return;
 			if (this.messages.some(x => x.id === m.id)) return;
-			if (m.kind === 'assistant') this.streaming = '';
+			// an error ends the answer, its text isn't stored
+			if (m.kind === 'assistant' || m.kind === 'error') {
+				this.streaming = '';
+			}
 			this.messages.push(m);
 		} else if (ev.type === 'showPage') {
 			// the agent shows a page to who follows its conversation
