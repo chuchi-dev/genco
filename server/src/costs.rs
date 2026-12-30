@@ -17,12 +17,13 @@ use crate::users::Authed;
 /// minutes). From Anthropic's and OpenRouter's price lists; models not
 /// listed are counted without a price.
 const PRICES: &[(&str, [f64; 4])] = &[
-	("claude-opus-5.5", [4.0, 20.0, 0.20, 5.0]),
-	("claude-sonnet-5.5", [2.0, 10.0, 0.20, 2.5]),
+	("claude-opus-5.6", [4.0, 20.0, 0.20, 5.0]),
+	("claude-sonnet-5.6", [2.0, 10.0, 0.10, 2.5]),
 	("claude-haiku-5.5", [0.10, 0.50, 0.01, 0.125]),
-	("gemini-4-argon", [2.0, 10.0, 0.10, 0.1875]),
+	("gemini-4-carbon", [4.0, 20.0, 0.20, 0.0]),
+	("gemini-4-neon", [3.0, 15.0, 0.15, 0.0]),
 	("gemini-3.8-flash", [0.825, 4.125, 0.0825, 0.0]),
-	("gpt-6.1-sol", [2.0, 10.0, 0.10, 2.5]),
+	("gpt-6.2-sol", [2.0, 10.0, 0.10, 2.5]),
 ];
 
 /// The price in USD, `None` for a model without a known price.
@@ -154,12 +155,12 @@ mod tests {
 
 	#[test]
 	fn cached_tokens_cost_less() {
-		let model = "anthropic/claude-opus-5.5";
+		let model = "anthropic/claude-opus-5.6";
 		let fresh = price(model, &usage(1_000_000, 0, 0, 0)).unwrap();
 		assert!((fresh - 4.0).abs() < 1e-9);
 		let cached = price(model, &usage(1_000_000, 0, 1_000_000, 0)).unwrap();
 		assert!((cached - 0.20).abs() < 1e-9);
-		let out = price("claude-opus-5.5", &usage(0, 1_000_000, 0, 0)).unwrap();
+		let out = price("claude-opus-5.6", &usage(0, 1_000_000, 0, 0)).unwrap();
 		assert!((out - 20.0).abs() < 1e-9);
 		assert!(price("openai/gpt-x", &usage(1, 1, 0, 0)).is_none());
 	}
@@ -169,7 +170,7 @@ mod tests {
 		let db = Db::memory();
 		let conn = db.conn();
 		let id = crate::conversations::create(&conn, "hi").unwrap();
-		record(&conn, id, "claude-opus-5.5", &usage(1_000_000, 0, 0, 0))
+		record(&conn, id, "claude-opus-5.6", &usage(1_000_000, 0, 0, 0))
 			.unwrap();
 		record(&conn, 0, "other", &usage(10, 10, 0, 0)).unwrap();
 		let days = daily(&conn, 1).unwrap();

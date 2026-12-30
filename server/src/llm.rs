@@ -19,10 +19,20 @@ use crate::users::Authed;
 
 /// The models Settings → Agent offers, as OpenRouter ids and names.
 const MODELS: &[(&str, &str)] = &[
-	("anthropic/claude-opus-5.5", "Claude Opus 5.5"),
-	("anthropic/claude-sonnet-5.5", "Claude Sonnet 5.5"),
-	("google/gemini-4-argon", "Gemini 4 Argon"),
-	("openai/gpt-6.1-sol", "GPT-6.1 Sol"),
+	("anthropic/claude-opus-5.6", "Claude Opus 5.6"),
+	("anthropic/claude-sonnet-5.6", "Claude Sonnet 5.6"),
+	("google/gemini-4-carbon", "Gemini 4 Carbon"),
+	("google/gemini-4-neon", "Gemini 4 Neon"),
+	("openai/gpt-6.2-sol", "GPT-6.2 Sol"),
+];
+
+/// Models genco offered before and what replaced them, a server that chose
+/// one or has it in the config uses the new one.
+const REPLACED: &[(&str, &str)] = &[
+	("anthropic/claude-opus-5.5", "anthropic/claude-opus-5.6"),
+	("anthropic/claude-sonnet-5.5", "anthropic/claude-sonnet-5.6"),
+	("google/gemini-4-argon", "google/gemini-4-carbon"),
+	("openai/gpt-6.1-sol", "openai/gpt-6.2-sol"),
 ];
 
 /// Whether a key in the config reaches the model.
@@ -33,10 +43,16 @@ pub(crate) fn reachable(cfg: &Config, id: &str) -> bool {
 
 /// The agent's model: the one chosen in the panel, else the config's.
 pub fn model(cfg: &Config, db: &Db) -> String {
-	get_setting(&db.conn(), "model")
+	let model = get_setting(&db.conn(), "model")
 		.ok()
 		.flatten()
-		.unwrap_or_else(|| cfg.model.clone())
+		.unwrap_or_else(|| cfg.model.clone());
+
+	REPLACED
+		.iter()
+		.find(|(old, _)| *old == model)
+		.map(|(_, new)| new.to_string())
+		.unwrap_or(model)
 }
 
 #[derive(Clone)]
@@ -92,8 +108,8 @@ impl Llm {
 		}
 
 		match id.as_str() {
-			"anthropic/claude-opus-5.5" => Some(Model::ClaudeOpus5_5),
-			"anthropic/claude-sonnet-5.5" => Some(Model::ClaudeSonnet5_5),
+			"anthropic/claude-opus-5.6" => Some(Model::ClaudeOpus5_6),
+			"anthropic/claude-sonnet-5.6" => Some(Model::ClaudeSonnet5_6),
 			"anthropic/claude-haiku-5.5" => Some(Model::ClaudeHaiku5_5),
 			_ => None,
 		}
@@ -180,18 +196,32 @@ mod tests {
 	#[test]
 	fn other_models_need_openrouter() {
 		let direct = cfg(true, false);
-		assert!(reachable(&direct, "anthropic/claude-sonnet-5.5"));
-		assert!(!reachable(&direct, "openai/gpt-6.1-sol"));
-		assert!(reachable(&cfg(false, true), "openai/gpt-6.1-sol"));
+		assert!(reachable(&direct, "anthropic/claude-sonnet-5.6"));
+		assert!(!reachable(&direct, "openai/gpt-6.2-sol"));
+		assert!(reachable(&cfg(false, true), "openai/gpt-6.2-sol"));
 	}
 
 	#[test]
 	fn the_panel_overrides_the_config() {
 		let cfg = cfg(true, false);
 		let db = Db::memory();
-		assert_eq!(model(&cfg, &db), "anthropic/claude-opus-5.5");
-		set_setting(&db.conn(), "model", "anthropic/claude-sonnet-5.5")
+		assert_eq!(model(&cfg, &db), "anthropic/claude-opus-5.6");
+		set_setting(&db.conn(), "model", "anthropic/claude-sonnet-5.6")
 			.unwrap();
-		assert_eq!(model(&cfg, &db), "anthropic/claude-sonnet-5.5");
+		assert_eq!(model(&cfg, &db), "anthropic/claude-sonnet-5.6");
+	}
+
+	#[test]
+	fn replaced_models_become_the_new_ones() {
+		let cfg = cfg(true, false);
+		let db = Db::memory();
+		for (old, new) in REPLACED {
+			set_setting(&db.conn(), "model", old).unwrap();
+			assert_eq!(model(&cfg, &db), *new);
+			assert!(MODELS.iter().any(|(id, _)| id == new));
+		}
+
+		set_setting(&db.conn(), "model", "x/other").unwrap();
+		assert_eq!(model(&cfg, &db), "x/other");
 	}
 }

@@ -37,7 +37,7 @@ fn default_data_dir() -> PathBuf {
 }
 
 fn default_model() -> String {
-	"anthropic/claude-opus-5.5".into()
+	"anthropic/claude-opus-5.6".into()
 }
 
 impl Config {

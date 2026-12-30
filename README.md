@@ -70,7 +70,7 @@ curl -fsSL https://github.com/chuchi-dev/genco/releases/latest/download/install.
 ```
 
 It asks for the panel's domain, an email for Let's Encrypt, an Anthropic
-or an OpenRouter API key for the agent (Claude Opus 5.5) and the first
+or an OpenRouter API key for the agent (Claude Opus 5.6) and the first
 admin.
 `genco setup` then hardens ssh and the firewall, installs nginx, PHP,
 Node, MariaDB, Postfix, Dovecot, Rspamd, restic and SnappyMail, and
