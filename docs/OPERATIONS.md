@@ -70,7 +70,7 @@ with a password. Root may not log in over ssh with a password.
    - the panel's domain;
    - an email address for Let's Encrypt;
    - the agent's API key: Anthropic's, or (left empty) OpenRouter's; one
-     of them is needed, the agent runs Claude Opus 5.5;
+     of them is needed, the agent runs Claude Opus 5.6;
    - the first admin's email, name and password.
 
    Then `genco setup` does the rest:
@@ -1029,18 +1029,20 @@ The agent needs an Anthropic or an OpenRouter key in
 ```toml
 anthropic-key = "sk-ant-..."     # Claude directly at Anthropic
 openrouter-key = "sk-or-v1-..."  # or through OpenRouter, or as fallback
-model = "anthropic/claude-opus-5.5"  # an OpenRouter model id, the default
+model = "anthropic/claude-opus-5.6"  # an OpenRouter model id, the default
 ```
 
 With `anthropic-key`, Anthropic's models go directly to Anthropic; if
 Anthropic refuses a request and there is an `openrouter-key`, it goes
-through OpenRouter. Settings → Agent chooses the model: Claude Opus 5.5,
-Claude Sonnet 5.5, or with `openrouter-key` also Gemini 4 Argon and
-GPT-6.1 Sol. The choice applies to the next request, no restart. `model`
-in the config is the default until one is chosen there and may be any
-other OpenRouter id. After a change of the keys run `systemctl restart
-genco`. The costs are under the server's page in the Explorer (Agent
-costs).
+through OpenRouter. Settings → Agent chooses the model: Claude Opus 5.6,
+Claude Sonnet 5.6, or with `openrouter-key` also Gemini 4 Carbon, Gemini
+4 Neon and GPT-6.2 Sol. The choice applies to the next request, no
+restart. `model` in the config is the default until one is chosen there
+and may be any other OpenRouter id. A model that a genco update replaced,
+like Claude Opus 5.5, becomes its newer version. Anthropic keeps the
+requests of Claude Opus 5.6 for 30 days. After a change of the keys run
+`systemctl restart genco`. The costs are under the server's page in the
+Explorer (Agent costs).
 
 ### Showing the panel in another site
 

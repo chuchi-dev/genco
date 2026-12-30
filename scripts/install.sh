@@ -7,7 +7,7 @@
 #   GENCO_DOMAIN  the panel's domain, it has to point to this server
 #   GENCO_EMAIL   for Let's Encrypt
 #   GENCO_ANTHROPIC_KEY or GENCO_OPENROUTER_KEY  the agent's key (one of
-#                 them; the other empty), Claude Opus 5.5
+#                 them; the other empty), Claude Opus 5.6
 #   GENCO_BINARY  a local genco binary instead of the latest release
 set -euo pipefail
 
@@ -68,7 +68,7 @@ main() {
 		ask GENCO_DOMAIN "Domain of the panel (pointing to this server)"
 		ask GENCO_EMAIL "Your email (for Let's Encrypt)"
 	fi
-	# the agent (Claude Opus 5.5) needs one of the two keys
+	# the agent (Claude Opus 5.6) needs one of the two keys
 	if ! grep -qE '^(anthropic|openrouter)-key' /etc/genco/config.toml; then
 		echo "==> the agent's key: Anthropic's, or else OpenRouter's"
 		ask GENCO_ANTHROPIC_KEY "Anthropic API key (empty for OpenRouter)" secret

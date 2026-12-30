@@ -2436,9 +2436,9 @@ dependencies = [
 
 [[package]]
 name = "soe-llms"
-version = "0.0.16"
+version = "0.0.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "319b06c64dcf850e5d9f32b2a24d4ac6dd12416bdb55e3a2ab036388ee9bf493"
+checksum = "353ba2da2a2d05354232131ac6f52d7534838b3fa83be4e3ca3721c90532f8f9"
 dependencies = [
  "base64 0.22.1",
  "bytes",
