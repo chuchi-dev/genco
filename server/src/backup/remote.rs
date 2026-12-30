@@ -819,7 +819,7 @@ pub async fn change(
 		(generated, changed(&conn, before, after, by, now())?)
 	};
 	if let Some(n) = notice {
-		crate::notify::send_to_all(cfg, db, n).await;
+		crate::notify::send(cfg, db, n).await;
 	}
 	Ok(generated)
 }
@@ -877,6 +877,7 @@ fn changed(
 		text,
 		url: None,
 		proposal: None,
+		security: true,
 	}))
 }
 

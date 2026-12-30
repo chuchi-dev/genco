@@ -225,9 +225,11 @@ impl Runner {
 			}
 			steps += 1;
 
+			let mut out_of_steps = false;
 			let status = match self.step(id, &mut last_seen).await {
 				Ok(true) if steps < MAX_STEPS => continue,
 				Ok(true) => {
+					out_of_steps = true;
 					self.push(
 						id,
 						MessageData::Error {
@@ -255,7 +257,7 @@ impl Runner {
 			let failed = status == Status::Failed;
 			if self.finish(id, status, last_seen, failed && steps >= MAX_STEPS)
 			{
-				self.report(id, failed);
+				self.report(id, failed || out_of_steps);
 				return;
 			}
 
@@ -468,8 +470,8 @@ impl Runner {
 	}
 
 	/// A routine or alert ended: its report is the last status line of the
-	/// agent, a failed run needs attention. It goes out when it turns to
-	/// attention, see `notify`.
+	/// agent, a run that failed or ran out of steps needs attention. It
+	/// goes out when it turns to attention, see `notify`.
 	pub fn report(&self, id: i64, failed: bool) {
 		let conn = self.0.db.conn();
 		let (Ok(before), Ok(messages)) =
@@ -508,15 +510,25 @@ impl Runner {
 		let attention = report == Report::Attention;
 		if !attention || before.report != Some(report) {
 			let me = self.clone();
-			self.send_later(
-				async move { me.notify(id, attention, messages).await },
-			);
+			self.send_later(async move {
+				me.notify(id, attention, failed, messages).await
+			});
 		}
 	}
 
-	async fn notify(&self, id: i64, attention: bool, messages: Vec<Message>) {
-		let Ok(c) = convs::get(&self.0.db.conn(), id) else {
-			return;
+	async fn notify(
+		&self,
+		id: i64,
+		attention: bool,
+		failed: bool,
+		messages: Vec<Message>,
+	) {
+		let (c, security) = {
+			let conn = self.0.db.conn();
+			let Ok(c) = convs::get(&conn, id) else {
+				return;
+			};
+			(c, failed || crate::signals::has_signs(&conn, id))
 		};
 		// the agent's last words, or the problem and why the agent failed
 		let body = messages
@@ -549,6 +561,7 @@ impl Runner {
 			text: body,
 			url,
 			proposal: None,
+			security,
 		};
 		crate::notify::send(&self.0.cfg, &self.0.db, notice).await;
 	}

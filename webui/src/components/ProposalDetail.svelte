@@ -1,5 +1,5 @@
 <script lang="ts">
-	import type { Proposal } from '@/lib/api';
+	import { formatTime, type Proposal } from '@/lib/api';
 	import Markdown from './Markdown.svelte';
 	import ProposalText from './ProposalText.svelte';
 
@@ -21,9 +21,13 @@
 <ProposalText {proposal} {view} />
 {#if proposal.status === 'pending'}
 	<p class="hint">
-		Waits for an admin to approve it, ask for a change or reject it{proposal.approverEmail
-			? `, the mail went to ${proposal.approverEmail}`
-			: ''}.
+		Waits for {proposal.approverEmail
+			? `${proposal.approverEmail} or another admin`
+			: 'an admin'} to approve it, ask for a change or reject it.
+		{#if proposal.allAt}
+			If nobody decides until {formatTime(proposal.allAt)}, it goes to the
+			other admins too.
+		{/if}
 	</p>
 {/if}
 {#if proposal.decidedBy}

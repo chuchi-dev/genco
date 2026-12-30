@@ -455,6 +455,7 @@ async fn record(
 		text: format!("{message}\n\nThe log is {DIR}/update.log."),
 		url: cfg.panel_url("/"),
 		proposal: None,
+		security: false,
 	};
 	crate::notify::send(cfg, &db, notice).await;
 	Ok(())

@@ -163,7 +163,12 @@ fn describe(method: &Method, path: &str) -> Option<String> {
 		("POST", "/settings/mail", "Change mail settings"),
 		("POST", "/settings/mail/test", "Send test mail"),
 		("POST", "/settings/mail/hosting", "Change mail hosting"),
-		("POST", "/settings/notify", "Change notifications"),
+		(
+			"POST",
+			"/settings/notify",
+			"Change the mails for all admins",
+		),
+		("POST", "/settings/notify/own", "Change the own mails"),
 		("POST", "/settings/model", "Change the agent's model"),
 		("POST", "/settings/memory", "Change the memory reserve"),
 		("POST", "/domains/*/env", "Change and apply app env"),

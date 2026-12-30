@@ -61,6 +61,13 @@ export const post = (path: string, data: object | null = null) =>
 export const del = (path: string, data: object | null = null) =>
 	request('DELETE', path, data);
 
+/** which mails an admin gets */
+export type Mails = {
+	approvals: boolean;
+	security: boolean;
+	reports: 'always' | 'noAgent' | 'off';
+};
+
 export type User = {
 	id: number;
 	email: string;
@@ -496,9 +503,11 @@ export type Proposal = {
 	/** the change the planner works on now */
 	changeNote: string | null;
 	changeBy: string | null;
-	/** the admin who decides, null for any */
+	/** the admin who gets the mail, null for every admin */
 	approver: string | null;
 	approverEmail: string | null;
+	/** the other admins get the mail then if nobody decides */
+	allAt: number | null;
 	status:
 		| 'planning'
 		| 'pending'

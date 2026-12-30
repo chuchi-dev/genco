@@ -552,6 +552,22 @@ const MIGRATIONS: &[&str] = &[
 		ON p.alerted_at BETWEEN c.created_at - 5000 AND c.created_at + 5000
 		WHERE c.kind = 'alert';
 "#,
+	// which mails an admin gets, null: the setting `notify` for all; the
+	// webhook of genco 0.2 in it stays for `peers::adopt_old_webhook`
+	r#"
+	ALTER TABLE users ADD COLUMN mails TEXT;
+	UPDATE settings SET value = CASE
+		WHEN json_extract(value, '$.mail') = 0
+			THEN json_set(json_remove(value, '$.mail'), '$.reports', 'off')
+		ELSE json_remove(value, '$.mail') END
+	WHERE key = 'notify' AND json_valid(value);
+"#,
+	// a proposal goes to every admin `all_after` minutes after the
+	// approver's mail
+	r#"
+	ALTER TABLE proposals ADD COLUMN all_after INTEGER;
+	ALTER TABLE proposals ADD COLUMN all_at INTEGER;
+"#,
 ];
 
 /// A single shared connection. The queries are tiny, so we accept briefly
@@ -650,4 +666,34 @@ pub fn now() -> i64 {
 		.duration_since(UNIX_EPOCH)
 		.unwrap()
 		.as_millis() as i64
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn the_old_mail_setting_becomes_the_choice_for_all() {
+		let new = MIGRATIONS
+			.iter()
+			.position(|m| m.contains("ADD COLUMN mails"))
+			.unwrap();
+		let migrated = |old: &str| {
+			let mut conn = Connection::open_in_memory().unwrap();
+			for sql in &MIGRATIONS[..new] {
+				conn.execute_batch(sql).unwrap();
+			}
+			conn.pragma_update(None, "user_version", new).unwrap();
+			set_setting(&conn, "notify", old).unwrap();
+			migrate(&mut conn).unwrap();
+			get_setting(&conn, "notify").unwrap().unwrap()
+		};
+		assert_eq!(migrated(r#"{"mail":true}"#), "{}");
+		assert_eq!(migrated(r#"{"mail":false}"#), r#"{"reports":"off"}"#);
+		// genco 0.2
+		assert_eq!(
+			migrated(r#"{"mail":false,"webhookUrl":"https://a.example"}"#),
+			r#"{"webhookUrl":"https://a.example","reports":"off"}"#
+		);
+	}
 }

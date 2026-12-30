@@ -1,56 +1,45 @@
 <script lang="ts">
-	import { get, post } from '@/lib/api';
+	import { get, type Mails } from '@/lib/api';
 	import { dialogs } from '@/lib/dialogs.svelte';
 	import Button from '../win/Button.svelte';
-	import Form from '../win/Form.svelte';
+	import MailChoice from './MailChoice.svelte';
 
-	// where reports that need attention go: the admins' mail; the webhooks
-	// are the AI agents'
-	let mail = $state(true);
-	let unlessAgent = $state(true);
+	// where genco's reports go: the admins' mail, for all and each their
+	// own; the webhooks are the AI agents'
+	let settings = $state<{ all: Mails; own: Mails | null } | null>(null);
 	let error = $state<string | null>(null);
 
-	// the form only once the settings are there: a Save before would
-	// write the defaults over them
-	let loaded = $state(false);
-
 	get('/settings/notify')
-		.then(s => {
-			loaded = true;
-			mail = s.mail;
-			unlessAgent = s.unlessAgent;
-		})
+		.then(s => (settings = s))
 		.catch(e => (error = e.message));
-
-	async function save() {
-		await post('/settings/notify', { mail, unlessAgent });
-	}
 </script>
 
 <p>
-	Reports that need attention (alerts, the health check, the update round, the
-	security review, failed updates) go here. Deletion confirmations, invites
-	and plans to approve always go by mail. A change of where the remote backups
-	go is mailed even if an AI agent got it.
+	Security mails are alerts about signs of a break-in, reports genco's agent
+	couldn't finish and remote backups that go somewhere else; they come even if
+	an AI agent got the report. Other reports are those that need attention.
+	Without the mails about plans you approve them in the panel, which needs
+	two-factor login. Deletion confirmations and invites are always mailed.
 </p>
 {#if error}<p class="error">{error}</p>{/if}
-{#if loaded}
-	<Form onsubmit={save} ok="Save" done="Saved">
-		<span></span>
-		<label class="check">
-			<input type="checkbox" bind:checked={mail} />
-			Mail every admin
-		</label>
-		<span></span>
-		<label class="check">
-			<input
-				type="checkbox"
-				bind:checked={unlessAgent}
-				disabled={!mail}
-			/>
-			Only when no AI agent got it
-		</label>
-	</Form>
+{#if settings}
+	<fieldset>
+		<legend>Mails to all admins</legend>
+		<MailChoice
+			all={settings.all}
+			mails={settings.all}
+			onsaved={m => (settings!.all = m!)}
+		/>
+	</fieldset>
+	<fieldset>
+		<legend>Mails to you</legend>
+		<MailChoice
+			own
+			all={settings.all}
+			mails={settings.own}
+			onsaved={m => (settings!.own = m)}
+		/>
+	</fieldset>
 {/if}
 
 <fieldset>

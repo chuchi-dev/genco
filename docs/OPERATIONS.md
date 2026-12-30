@@ -897,13 +897,21 @@ The agent's reports are its routines (daily health check, weekly update
 round, weekly security review), the minute checks' alerts and update
 notices.
 
-- **Mail** (Settings → Notifications): the reports that need attention
-  go to every admin, by default only when no AI agent got them: there is
-  none with a webhook, or its webhook failed. Without "Only when no AI
-  agent got it" the admins get all of them too. When the remote backups
-  go somewhere else or stop, the admins get the mail even if an agent
-  got it. Without "Mail every admin", or with mail off, no report is
-  mailed and one whose webhook failed is only in the panel.
+- **Mail** (Settings → Notifications): chosen for all admins, and each
+  admin can choose their own under "Mails to you". With mail off nobody
+  gets any.
+  - **Plans of AI agents to approve**, on by default. Without them the
+    plans are only in the panel, where approving needs two-factor login.
+  - **Security**, on by default and mailed even if an AI agent got the
+    report: alerts about signs of a break-in, reports genco's agent
+    couldn't finish, and remote backups that go somewhere else or stop.
+    Turning them off asks for the 2FA code, or the password.
+  - **Other reports** that need attention, by default only when no AI
+    agent got them: there is none with a webhook, or its webhook failed.
+    "Always" mails all of them, "Never" none, then one whose webhook
+    failed is only in the panel.
+
+  Deletion confirmations and invites are always mailed.
 - **Webhooks** of AI agents (Start → AI Agents): an `https://` address
   per agent. genco POSTs JSON with the agent's key as
   `Authorization: Bearer <key>`, the reports that need attention, or all
@@ -972,9 +980,14 @@ agent may:
   there, without `approver` every admin does; any admin decides. With
   `"mailDelay": 10` the mail goes only if nobody decided within 10
   minutes (at most 1440), meanwhile the taskbar shows "1 to approve" to
-  every admin. With mail off (Settings → Mail) no mail goes out, the
-  answer has a `note` saying so and only the taskbar shows it. The
-  proposal waits in Start → Approvals (it shows who got the mail):
+  every admin. With `"mailAllAfter": 5` the other admins get the mail
+  too when nobody decided 5 minutes after the approver's mail (at most
+  1440, checked every minute); from then on the proposal is for every
+  admin. An admin may want no mails about plans, the answer has a `note`
+  when the approver, or nobody, gets one: tell them yourself then. With
+  mail off (Settings → Mail) no mail goes out, the answer has a `note`
+  saying so and only the taskbar shows it. The proposal waits in Start →
+  Approvals (it shows the approver):
 
   - **Approve** takes the admin's second factor (see
     [Approvals](#approvals)). The plan becomes a conversation of genco's

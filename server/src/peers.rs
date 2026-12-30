@@ -18,7 +18,7 @@ use crate::AppState;
 use crate::config::Config;
 use crate::db::{Db, now};
 use crate::error::{Error, Result};
-use crate::notify::Notice;
+use crate::notify::{Mails, Notice};
 use crate::tokens;
 use crate::users::Authed;
 
@@ -152,12 +152,10 @@ pub fn adopt_old_webhook(db: &Db) -> Result<()> {
 	let key = (!token.is_empty()).then_some(token);
 	let all = old["webhookAll"].as_bool().unwrap_or(false);
 	create(&conn, "Webhook", &url, all, key)?;
-	let mail = old["mail"].as_bool().unwrap_or(true);
-	crate::db::set_setting(
-		&conn,
-		"notify",
-		&serde_json::json!({ "mail": mail }).to_string(),
-	)?;
+	// only the choice of mails stays
+	let mails: Mails = serde_json::from_value(old).unwrap_or_default();
+	let mails = serde_json::to_string(&mails).unwrap();
+	crate::db::set_setting(&conn, "notify", &mails)?;
 	tracing::info!("the notification webhook is the AI agent Webhook now");
 	Ok(())
 }
@@ -345,6 +343,7 @@ async fn test_route(
 		),
 		url: None,
 		proposal: None,
+		security: false,
 	};
 	send(&cfg, &peer, &n).await?;
 	Ok(Json(()))
@@ -409,6 +408,7 @@ mod tests {
 			text: String::new(),
 			url: None,
 			proposal: None,
+			security: false,
 		};
 		assert!(!notify(&cfg, &db, &n).await);
 
@@ -434,7 +434,7 @@ mod tests {
 		crate::db::set_setting(
 			&db.conn(),
 			"notify",
-			r#"{"mail":false,"webhookUrl":"https://a.example/hook",
+			r#"{"reports":"off","webhookUrl":"https://a.example/hook",
 			"webhookToken":"tok","webhookAll":true}"#,
 		)
 		.unwrap();
@@ -447,8 +447,9 @@ mod tests {
 		assert_eq!(peers[0].webhook_url, "https://a.example/hook");
 		assert!(peers[0].webhook_all);
 		assert!(by_key(&conn, "tok").unwrap().is_some());
-		let notify: serde_json::Value =
-			crate::db::get_json(&conn, "notify").unwrap();
-		assert_eq!(notify, serde_json::json!({ "mail": false }));
+		let notify = crate::db::get_setting(&conn, "notify").unwrap().unwrap();
+		assert!(!notify.contains("webhook"));
+		let mails: Mails = serde_json::from_str(&notify).unwrap();
+		assert_eq!(mails.reports, crate::notify::Reports::Off);
 	}
 }
