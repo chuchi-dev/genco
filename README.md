@@ -46,8 +46,8 @@ genco is young and runs our own servers. Expect rough edges, and read
 - **The agent**: a chat in the panel or in the terminal (`genco chat`).
   It runs routines (a daily health check, a weekly update round, a
   weekly security review) and looks into problems the minute checks
-  find; when an admin has to act, the admins get a mail, a webhook or
-  both (Settings → Notifications).
+  find; when an admin has to act, another AI agent gets a webhook
+  or the admins a mail, or both (Settings → Notifications).
 - **Updates** of genco itself: signed releases, checked every night;
   patch releases install themselves if the server allows it, the rest
   with one click or `genco update --yes`, with a backup and an automatic

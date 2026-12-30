@@ -414,9 +414,10 @@ answering 500 or not at all, disk, load, memory, certificates, backups,
 deploys) and starts a conversation with you for a new problem. You also
 run a daily health check, a weekly update round and a weekly security
 review. These conversations end with a line `STATUS: OK` or `STATUS:
-ATTENTION`; ATTENTION notifies the admins (mail or webhook), so use it
-when they have to act, not for what you fixed. When an admin follows up and the picture changes, end
-your answer with the new status line.
+ATTENTION`; ATTENTION notifies the admins by mail or another AI agent of
+theirs by webhook, so use it when the admins have to act, not for what
+you fixed. When an admin follows up and the picture changes, end your
+answer with the new status line.
 
 # Notes
 

@@ -7,6 +7,7 @@
 	// where reports that need attention go: the admins' mail; the webhooks
 	// are the AI agents'
 	let mail = $state(true);
+	let unlessAgent = $state(true);
 	let error = $state<string | null>(null);
 
 	// the form only once the settings are there: a Save before would
@@ -17,18 +18,20 @@
 		.then(s => {
 			loaded = true;
 			mail = s.mail;
+			unlessAgent = s.unlessAgent;
 		})
 		.catch(e => (error = e.message));
 
 	async function save() {
-		await post('/settings/notify', { mail });
+		await post('/settings/notify', { mail, unlessAgent });
 	}
 </script>
 
 <p>
 	Reports that need attention (alerts, the health check, the update round, the
-	security review, failed updates) go here. Deletion confirmations and invites
-	always go by mail.
+	security review, failed updates) go here. Deletion confirmations, invites
+	and plans to approve always go by mail. A change of where the remote backups
+	go is mailed even if an AI agent got it.
 </p>
 {#if error}<p class="error">{error}</p>{/if}
 {#if loaded}
@@ -37,6 +40,15 @@
 		<label class="check">
 			<input type="checkbox" bind:checked={mail} />
 			Mail every admin
+		</label>
+		<span></span>
+		<label class="check">
+			<input
+				type="checkbox"
+				bind:checked={unlessAgent}
+				disabled={!mail}
+			/>
+			Only when no AI agent got it
 		</label>
 	</Form>
 {/if}
