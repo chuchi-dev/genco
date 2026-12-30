@@ -359,9 +359,10 @@ stops the panel and new changes. To get a working binary back, run the
 install script again.
 
 genco checks the server every minute and runs a health check every
-morning. When the agent can't run them (no credit, no key), the admins
-still get a mail "genco needs attention" with the problem (and the AI
-agents' webhooks a POST, Start → AI Agents).
+morning. When the agent can't run them (no credit, no key), the problem
+still goes out as a report: to the AI agents' webhooks (Start → AI
+Agents), or as a mail "genco needs attention" to the admins, see
+[section 7](#7-notifications-and-the-agents-model).
 
 **If the agent has no credit:** the panel keeps working; only the agent
 window answers with an error. Top up the key, or put another one into
@@ -897,13 +898,19 @@ round, weekly security review), the minute checks' alerts and update
 notices.
 
 - **Mail** (Settings → Notifications): the reports that need attention
-  go to every admin, not with mail off in Settings → Mail.
+  go to every admin, by default only when no AI agent got them: there is
+  none with a webhook, or its webhook failed. Without "Only when no AI
+  agent got it" the admins get all of them too. When the remote backups
+  go somewhere else or stop, the admins get the mail even if an agent
+  got it. Without "Mail every admin", or with mail off, no report is
+  mailed and one whose webhook failed is only in the panel.
 - **Webhooks** of AI agents (Start → AI Agents): an `https://` address
   per agent. genco POSTs JSON with the agent's key as
   `Authorization: Bearer <key>`, the reports that need attention, or all
   of them with "OK reports too". "Test" sends one with kind `test`. The
-  receiver answers with any 2xx within 20 seconds; genco doesn't retry,
-  the report stays in the panel either way.
+  receiver answers with any 2xx within 20 seconds (a redirect counts as
+  failed); genco doesn't retry, it mails the admins instead (see above),
+  and the report stays in the panel either way.
 
 ```json
 {
