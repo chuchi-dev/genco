@@ -43,7 +43,7 @@ struct Inner {
 	/// set when genco is about to exit
 	shutting_down: AtomicBool,
 	/// reports and answers on their way to the mail and the webhooks,
-	/// `genco chat` waits for them before it exits
+	/// waited for before genco exits
 	sending: Mutex<Vec<JoinHandle<()>>>,
 }
 
@@ -451,7 +451,7 @@ impl Runner {
 	}
 
 	/// Starts a routine or alert. Without a key for the llm it ends right
-	/// away and the admins get the mail.
+	/// away and that goes out as a report.
 	pub fn start_report(&self, id: i64) {
 		if self.has_llm() {
 			self.start(id);
@@ -468,8 +468,8 @@ impl Runner {
 	}
 
 	/// A routine or alert ended: its report is the last status line of the
-	/// agent, a failed run needs attention. The admins get a notification
-	/// when it turns to attention, see `notify`.
+	/// agent, a failed run needs attention. It goes out when it turns to
+	/// attention, see `notify`.
 	pub fn report(&self, id: i64, failed: bool) {
 		let conn = self.0.db.conn();
 		let (Ok(before), Ok(messages)) =
@@ -503,7 +503,7 @@ impl Runner {
 		}
 		drop(conn);
 
-		// a mail once it turns to attention; a webhook may want the OK
+		// sent once it turns to attention; a webhook may want the OK
 		// reports too
 		let attention = report == Report::Attention;
 		if !attention || before.report != Some(report) {

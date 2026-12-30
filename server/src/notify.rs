@@ -1,7 +1,7 @@
-//! Where genco's reports go: a mail to the admins and the webhooks of the
-//! AI agents (peers.rs). Deletion confirmations and invites always go by
-//! mail, a person acts on them. With mail off only the webhooks and the
-//! panel get them.
+//! Where genco's reports go: the webhooks of the AI agents (peers.rs) and,
+//! by default only when no agent got one, a mail to the admins. Deletion
+//! confirmations, invites and plans to approve always go by mail, a person
+//! acts on them. With mail off only the webhooks and the panel get reports.
 
 use axum::extract::State;
 use axum::routing::get;
@@ -20,11 +20,17 @@ pub struct NotifySettings {
 	/// reports that need attention go to every admin by mail
 	#[serde(default = "crate::util::yes")]
 	pub mail: bool,
+	/// only when no AI agent got the report by webhook
+	#[serde(default = "crate::util::yes")]
+	pub unless_agent: bool,
 }
 
 impl Default for NotifySettings {
 	fn default() -> Self {
-		Self { mail: true }
+		Self {
+			mail: true,
+			unless_agent: true,
+		}
 	}
 }
 
@@ -48,20 +54,40 @@ pub struct Notice {
 	pub proposal: Option<i64>,
 }
 
-/// Sends `n` to the admins and the agents; errors are logged, a report
-/// must not fail because a webhook is down.
+/// Whether the admins get a mail about a report that needs attention.
+fn wants_mail(s: &NotifySettings, agent_got_it: bool) -> bool {
+	s.mail && !(s.unless_agent && agent_got_it)
+}
+
+/// Sends `n` to the agents and, depending on the settings, the admins;
+/// errors are logged, a report must not fail because a webhook is down.
 pub async fn send(cfg: &Config, db: &Db, n: Notice) {
-	if n.attention
-		&& settings(db).mail
-		&& !crate::mail::off(db)
-		&& let Err(e) = mail(cfg, db, &n).await
-	{
-		tracing::error!("mail about {}: {e}", n.title);
+	let agent_got_it = crate::peers::notify(cfg, db, &n).await;
+	if n.attention && wants_mail(&settings(db), agent_got_it) {
+		mail(cfg, db, &n).await;
+	}
+}
+
+/// Like `send`, but the admins get the mail even if an agent got it: what
+/// must not happen without a person seeing it. The mail goes first, a slow
+/// webhook must not hold it up.
+pub async fn send_to_all(cfg: &Config, db: &Db, n: Notice) {
+	if settings(db).mail {
+		mail(cfg, db, &n).await;
 	}
 	crate::peers::notify(cfg, db, &n).await;
 }
 
-async fn mail(cfg: &Config, db: &Db, n: &Notice) -> Result<()> {
+async fn mail(cfg: &Config, db: &Db, n: &Notice) {
+	if crate::mail::off(db) {
+		return;
+	}
+	if let Err(e) = mail_admins(cfg, db, n).await {
+		tracing::error!("mail about {}: {e}", n.title);
+	}
+}
+
+async fn mail_admins(cfg: &Config, db: &Db, n: &Notice) -> Result<()> {
 	let to = crate::mail::admins(db)?;
 	if to.is_empty() {
 		return Ok(());
@@ -103,7 +129,19 @@ mod tests {
 	use super::*;
 
 	#[test]
-	fn mail_is_on_without_settings() {
-		assert!(settings(&Db::memory()).mail);
+	fn mails_only_what_no_agent_got() {
+		let db = Db::memory();
+		assert!(wants_mail(&settings(&db), false));
+		assert!(!wants_mail(&settings(&db), true));
+
+		// saved before there was `unlessAgent`
+		let save = |json| set_setting(&db.conn(), "notify", json).unwrap();
+		save(r#"{"mail":true}"#);
+		assert!(!wants_mail(&settings(&db), true));
+		save(r#"{"mail":false}"#);
+		assert!(!wants_mail(&settings(&db), false));
+
+		save(r#"{"mail":true,"unlessAgent":false}"#);
+		assert!(wants_mail(&settings(&db), true));
 	}
 }
